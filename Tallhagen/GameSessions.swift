@@ -3,9 +3,9 @@ import Foundation
 // Per-activity state machines. They hold everything a game screen needs to decide what to show
 // (puzzle, selection, solved flag, feedback) and expose only mutations that keep the
 // mathematical contracts in `MathLogic.swift` true. The views in `Games.swift` add layout,
-// animation, haptics and speech on top. Foundation only: `Tests/run.sh` compiles this file.
+// animation, haptics, sound cues and speech on top. Foundation only: `Tests/run.sh` compiles this file.
 
-/// What happened after a child's action. Views map this to haptics, speech and the solved counter.
+/// What happened after a child's action. Views map this to haptics, sound cues, speech and the solved counter.
 enum AnswerOutcome: Equatable {
     /// The puzzle was completed by this action. Returned exactly once per puzzle.
     case solved
@@ -1094,8 +1094,10 @@ extension GameCopy {
         "Del begge sidene i \(divisor) like deler."
     }
 
+    /// "ett trekk" or "4 trekk". The single move is written out: a Norwegian voice reads the digit 1 as "én",
+    /// and "trekk" is neuter.
     static func moves(_ count: Int) -> String {
-        count == 1 ? "1 trekk" : "\(count) trekk"
+        count == 1 ? "ett trekk" : "\(count) trekk"
     }
 }
 

@@ -14,23 +14,23 @@ where `count_metadata.py` is the small script reproduced at the end of this file
 | --- | --- | --- | ---: | ---: | --- |
 | nb-NO/name.txt | Name | 30 | 9 | 10 | ok |
 | nb-NO/subtitle.txt | Subtitle | 30 | 25 | 26 | ok |
-| nb-NO/promotional_text.txt | Promotional text | 170 | 158 | 159 | ok |
-| nb-NO/description.txt | Description | 4000 | 3549 | 3550 | ok |
+| nb-NO/promotional_text.txt | Promotional text | 170 | 169 | 170 | ok |
+| nb-NO/description.txt | Description | 4000 | 3750 | 3751 | ok |
 | nb-NO/keywords.txt | Keywords (commas included) | 100 | 99 | 100 | ok |
-| nb-NO/release_notes.txt | What's New in This Version | 4000 | 230 | 231 | ok |
+| nb-NO/release_notes.txt | What's New in This Version | 4000 | 736 | 737 | ok |
 | nb-NO/support_url.txt | Support URL | none published (must be a valid URL) | 49 | 50 | ok |
 | nb-NO/marketing_url.txt | Marketing URL | none published (must be a valid URL) | 34 | 35 | ok |
 | nb-NO/privacy_url.txt | Privacy Policy URL | none published (must be a valid URL) | 49 | 50 | ok |
 | en-US/name.txt | Name | 30 | 9 | 10 | ok |
 | en-US/subtitle.txt | Subtitle | 30 | 28 | 29 | ok |
-| en-US/promotional_text.txt | Promotional text | 170 | 168 | 169 | ok |
-| en-US/description.txt | Description | 4000 | 3990 | 3991 | ok |
+| en-US/promotional_text.txt | Promotional text | 170 | 162 | 163 | ok |
+| en-US/description.txt | Description | 4000 | 3987 | 3988 | ok |
 | en-US/keywords.txt | Keywords (commas included) | 100 | 96 | 97 | ok |
-| en-US/release_notes.txt | What's New in This Version | 4000 | 258 | 259 | ok |
+| en-US/release_notes.txt | What's New in This Version | 4000 | 723 | 724 | ok |
 | en-US/support_url.txt | Support URL | none published (must be a valid URL) | 49 | 50 | ok |
 | en-US/marketing_url.txt | Marketing URL | none published (must be a valid URL) | 34 | 35 | ok |
 | en-US/privacy_url.txt | Privacy Policy URL | none published (must be a valid URL) | 49 | 50 | ok |
-| review_notes.md | App Review notes (pasted into App Store Connect) | 4000 | 3982 | 3983 | ok |
+| review_notes.md | App Review notes (pasted into App Store Connect) | 4000 | 3992 | 3993 | ok |
 
 The keyword files were also checked for the two keyword rules: no spaces after commas, and no word that already appears in the name or subtitle of the same locale.
 

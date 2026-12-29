@@ -4,7 +4,7 @@ This file holds the same text as `index.html` in this folder, in Markdown, for a
 
 ## Where it is hosted
 
-Since 2026-11-06 the policy is online at https://riversen.github.io/Tallhagen/privacy.html, served by GitHub Pages from `docs/privacy.html` in the public repository `github.com/riversen/Tallhagen` (set up like EriksDay's pages). That copy has the effective date 6 November 2026 and the contact address filled in; the same folder holds `support.html`, the Support URL, and a short start page. To change the policy, edit `docs/privacy.html` there, update the effective date in both languages, and make the same text change in `index.html` and in this file (both keep their placeholders). The address is already in `PrivacyPolicy.address` and in `AppStore/metadata/*/privacy_url.txt`.
+Since 2026-11-06 the policy is online at https://riversen.github.io/Tallhagen/privacy.html, served by GitHub Pages from `docs/privacy.html` in the public repository `github.com/riversen/Tallhagen` (set up like EriksDay's pages). That copy has the effective date 6 November 2026 and the contact address filled in; the same folder holds `support.html`, the Support URL, and a short start page. The text below is the one for 1.1, build 4 (project version 14): it names the fifth stored value (whether music is on) and the sounds and the music. The hosted page does not have these sentences until the owner has changed it; `SUBMISSION-CHECKLIST.md` step 2.7 lists them. To change the policy, edit `docs/privacy.html` there, update the effective date in both languages, and make the same text change in `index.html` and in this file (both keep their placeholders). The address is already in `PrivacyPolicy.address` and in `AppStore/metadata/*/privacy_url.txt`.
 
 ## Before you host it elsewhere
 
@@ -41,11 +41,11 @@ Tallhagen er et matematikkspill for iPad, laget for barn på rundt 6–8 år. De
 - Appen virker helt uten internett og kobler seg aldri til nettet.
 - Appen samler ikke inn personopplysninger om noen, verken barn eller voksne.
 - Appen bruker ingen analyseverktøy, ingen reklame og ingen sporing.
-- To innstillinger og fremgangen i spillet lagres på iPaden. Appen sender dem aldri noe sted, og de slettes fra iPaden når appen slettes.
+- Tre innstillinger og fremgangen i spillet lagres på iPaden. Appen sender dem aldri noe sted, og de slettes fra iPaden når appen slettes.
 
 ## Hvem appen er for
 
-Tallhagen er laget for barn som holder på å lære hva tall betyr, vanligvis i alderen 6 til 8 år. Voksne kan velge tallområde, slå lyden av og på og nullstille tellingen av løste oppgaver og stjernene på Talløyene i innstillingene.
+Tallhagen er laget for barn som holder på å lære hva tall betyr, vanligvis i alderen 6 til 8 år. Voksne kan velge tallområde, slå lyden og musikken av og på og nullstille tellingen av løste oppgaver og stjernene på Talløyene i innstillingene.
 
 ## Appen virker helt uten nett
 
@@ -57,18 +57,19 @@ Appen samler ikke inn navn, e-postadresser, fødselsdatoer, bilder, posisjon, ko
 
 ## Dette lagres på iPaden
 
-For å huske hvordan appen sist ble brukt, lagrer den fire verdier lokalt på iPaden, i Apples vanlige lager for app-innstillinger (UserDefaults):
+For å huske hvordan appen sist ble brukt, lagrer den fem verdier lokalt på iPaden, i Apples vanlige lager for app-innstillinger (UserDefaults):
 
 1. **Valgt tallområde**, for eksempel «Til 20», slik at barnet fortsetter med de samme tallene neste gang.
 2. **Om lyden er på eller av**, slik at valget blir husket.
-3. **Antall løste oppgaver**, slik at blomsterbedet på forsiden kan vise hvor mange oppgaver som er løst. Tallet kan nullstilles når som helst i innstillingene.
+3. **Antall løste oppgaver**, slik at hagen på startsiden kan vise hvor mange oppgaver som er løst. Tallet kan nullstilles når som helst i innstillingene.
 4. **Stjerner på Talløyene**, slik at kartet husker hvilke oppgaver som er løst og hvor mange stjerner hver av dem fikk. Også dette kan nullstilles i innstillingene.
+5. **Om musikken er på eller av**, slik at også det valget blir husket.
 
 Verdiene inneholder ingen personopplysninger, og appen sender dem aldri ut av iPaden. Hvis iPaden sikkerhetskopieres til iCloud eller en datamaskin, er verdiene med i sikkerhetskopien, på samme måte som data fra andre apper. Vil du slette dem fra iPaden, sletter du appen. Det finnes ingenting å be om å få slettet hos noen andre, fordi appen ikke sender noe ut av iPaden.
 
-## Opplesing
+## Opplesing, lyder og musikk
 
-Oppgaver og tilbakemeldinger kan leses opp på norsk. Stemmen lages av Apples innebygde talesyntese på selve iPaden. Appen tar ikke opp lyd, lytter ikke og bruker ikke mikrofonen. Ingen lyd eller tekst sendes noe sted.
+Oppgaver og tilbakemeldinger kan leses opp på norsk. Stemmen lages av Apples innebygde talesyntese på selve iPaden. Lydene og musikken lages av appen selv, også på iPaden. Appen tar ikke opp lyd, lytter ikke og bruker ikke mikrofonen. Ingen lyd eller tekst sendes noe sted.
 
 ## Ingen kontoer, kjøp eller lenker
 
@@ -103,11 +104,11 @@ Tallhagen is a math game for iPad, made for children around 6 to 8 years old. Th
 - The app works fully offline and never connects to the internet.
 - The app collects no personal data from anyone, neither children nor adults.
 - The app uses no analytics, no advertising and no tracking.
-- Two settings and the game progress are stored on the iPad. The app never sends them anywhere, and they are deleted from the iPad when the app is deleted.
+- Three settings and the game progress are stored on the iPad. The app never sends them anywhere, and they are deleted from the iPad when the app is deleted.
 
 ## Who the app is for
 
-Tallhagen is made for children who are learning what numbers mean, typically between 6 and 8 years old. Adults can choose the number range, turn sound on or off and reset the count of solved tasks and the stars on the island map in Settings.
+Tallhagen is made for children who are learning what numbers mean, typically between 6 and 8 years old. Adults can choose the number range, turn sound and music on or off and reset the count of solved tasks and the stars on the island map in Settings.
 
 ## The app works fully offline
 
@@ -119,18 +120,19 @@ The app does not collect names, email addresses, dates of birth, photos, locatio
 
 ## What is stored on the iPad
 
-To remember how it was last used, the app stores four values locally on the iPad, in Apple's standard store for app settings (UserDefaults):
+To remember how it was last used, the app stores five values locally on the iPad, in Apple's standard store for app settings (UserDefaults):
 
 1. **The chosen number range**, for example "Til 20", so the child continues with the same numbers next time.
 2. **Whether sound is on or off**, so the choice is remembered.
-3. **The number of solved tasks**, so the flower bed on the home screen can show how many tasks have been solved. The count can be reset at any time in Settings.
+3. **The number of solved tasks**, so the garden on the home screen can show how many tasks have been solved. The count can be reset at any time in Settings.
 4. **Stars on the island map (Talløyene)**, so the map remembers which tasks are done and how many stars each of them earned. This too can be reset in Settings.
+5. **Whether music is on or off**, so that choice is remembered too.
 
 These values contain no personal information, and the app never sends them off the iPad. If the iPad is backed up to iCloud or a computer, the values are part of that backup, like the data of other apps. To delete them from the iPad, delete the app. There is nothing to ask anyone else to delete, because the app sends nothing off the iPad.
 
-## Speech
+## Speech, sounds and music
 
-Tasks and feedback can be read aloud in Norwegian. The voice is produced by Apple's built-in speech synthesis on the iPad itself. The app does not record audio, does not listen and does not use the microphone. No audio or text is sent anywhere.
+Tasks and feedback can be read aloud in Norwegian. The voice is produced by Apple's built-in speech synthesis on the iPad itself. The sounds and the music are made by the app itself, also on the iPad. The app does not record audio, does not listen and does not use the microphone. No audio or text is sent anywhere.
 
 ## No accounts, purchases or links
 

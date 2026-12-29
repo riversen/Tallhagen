@@ -85,15 +85,26 @@ struct ChallengePlayView: View {
     @AppStorage(StorageKey.speakNorwegian) private var voice = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The window's stage, which plays the card's ceremony. Without one the card simply appears.
+    @Environment(\.gardenStage) private var stage
     @State private var showingCompletion = false
     /// Changes on "Spill igjen" so the activity view starts over.
     @State private var attempt = 0
     /// The short wait before the card; cancelled when the child leaves or plays again.
     @State private var completionTask: Task<Void, Never>?
+    /// How long `finish()` waited before the card, in seconds: the card's star cues keep clear of the chime by it.
+    @State private var cardDelay = 1.1
+    /// The title of the island that this run finished for the first time; nil after any other run.
+    @State private var finishedIsland: String?
 
     init(node: MapNode) {
         self.node = node
         _host = StateObject(wrappedValue: ChallengeHost(node: node))
+    }
+
+    /// The island's guide, who hosts the card and plays its tune.
+    private var guide: GardenCreature {
+        (IslandMap.standard.island(containing: node)?.guide ?? .snail).creature
     }
 
     var body: some View {
@@ -108,15 +119,18 @@ struct ChallengePlayView: View {
             if showingCompletion {
                 ChallengeCompletionCard(
                     stars: host.run.stars,
-                    guide: (IslandMap.standard.island(containing: node)?.guide ?? .snail).creature,
+                    guide: guide,
                     tint: node.activity.tint,
+                    island: finishedIsland,
+                    cardDelay: cardDelay,
                     toMap: {
                         NorwegianVoice.shared.stop()
                         dismiss()
                     },
                     again: playAgain
                 )
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+                // The dimming layer only fades; the white card brings its own drop.
+                .transition(.opacity)
                 .zIndex(1)
             }
         }
@@ -145,27 +159,42 @@ struct ChallengePlayView: View {
 
     /// Stores the stars at once (the best result is kept), then shows the card after the child
     /// has seen the last puzzle's success. The completion sentence waits for the success
-    /// sentence to finish. Nothing happens if the child has left the node in the meantime.
+    /// sentence to finish, and names the island when this node was the last one missing on it.
+    /// The stage starts the card's breeze and music, and plays the guide's tune after the
+    /// sentences. Nothing happens if the child has left the node in the meantime.
     private func finish() {
         var progress = MapProgress(serialized: storedStars)
+        let before = progress
         progress.record(stars: host.run.stars, for: node)
         storedStars = progress.serialized
+        let finished = MapStops.finishedIsland(by: node, before: before, after: progress, in: IslandMap.standard)
+        finishedIsland = finished?.title
         let delay = reduceMotion ? 0.2 : 1.1
+        cardDelay = delay
         completionTask?.cancel()
         completionTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, host.run.isComplete, !showingCompletion else { return }
+            // A child who left by VoiceOver in the meantime is on the map, which has taken the stage
+            // before this screen is told that it disappeared.
+            guard !Task.isCancelled, host.run.isComplete, !showingCompletion,
+                  stage == nil || stage?.context.host === host else { return }
             withAnimation(Motion.spring(reduceMotion)) {
                 showingCompletion = true
             }
+            stage?.cardAppeared(guide: guide, islandFinished: finished != nil, soundOn: voice)
             SoundCuePlayer.shared.play(.applause, enabled: voice)
-            let sentence = GameCopy.challengeComplete + " " + GameCopy.challengeResult(stars: host.run.stars)
+            var sentence = GameCopy.challengeComplete + " " + GameCopy.challengeResult(stars: host.run.stars)
+            if let finished {
+                sentence += " " + GameCopy.islandComplete(title: finished.title)
+            }
             VoiceOverAnnouncer.announce(sentence)
             NorwegianVoice.shared.sayAfterCurrent(sentence, enabled: voice)
         }
     }
 
     private func playAgain() {
+        // First of all: the tune, its ringing chord and the breeze end with the card.
+        stage?.reset()
         completionTask?.cancel()
         completionTask = nil
         NorwegianVoice.shared.stop()
@@ -235,7 +264,7 @@ struct ChallengeStatusStrip: View {
                     Image(systemName: index < host.run.solved ? "leaf.fill" : "leaf")
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(index < host.run.solved ? tint : GardenStyle.muted.opacity(0.55))
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 }
             }
             .padding(.horizontal, 14)
@@ -261,7 +290,9 @@ struct ChallengeStatusStrip: View {
             Spacer(minLength: 0)
 
             if showsExtras, let guide {
-                CreatureView(creature: guide, mood: mood, size: 64)
+                // Through the wrapper the guide bobs on the notes of its cell after a solve. It is no
+                // toy while a task runs, so it takes no touches.
+                ToyCreature(creature: guide, mood: mood, size: 64)
                     .environment(\.creatureProgress, progress)
             }
         }
@@ -269,94 +300,129 @@ struct ChallengeStatusStrip: View {
 }
 
 /// Shown over the activity when every task of a node is solved: the island's guide, the
-/// earned stars (popping in one by one unless Reduce Motion is on), the spoken summary and
-/// the way back to the map or into the node again.
+/// earned stars (popping in one by one unless Reduce Motion is on), the spoken summary, a line
+/// for an island that is finished now, and the way back to the map or into the node again.
+///
+/// The card drops in, its guide turns happy a moment later and may be tapped for a trick (no
+/// task runs any more), and it tells the stage where its top edge is, so that the breeze stays
+/// in the sky above it. The layout is final from the first frame. The two buttons look ready from then on
+/// too, but they take no touches for the first `touchHold` seconds.
 struct ChallengeCompletionCard: View {
     let stars: Int
     let guide: GardenCreature
     let tint: Color
+    /// The title of the island that this node finished, or nil.
+    let island: String?
+    /// How long after the last solve the card appeared, in seconds.
+    let cardDelay: Double
     let toMap: () -> Void
     let again: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shownStars = 0
+    @AppStorage(StorageKey.speakNorwegian) private var voice = true
+    /// The guide is created at rest and turns happy a moment later, because its hop or flight
+    /// answers the change. In a frozen process nothing starts by itself: it is happy from the start.
+    @State private var shownHappy = GardenStage.isFrozen
+    /// The buttons come to stand where the next-task button stood a moment ago, and a child who taps there
+    /// means that one: until this turns true a touch on them does nothing. Only touches are held back.
+    /// VoiceOver finds the buttons and activates them at once.
+    @State private var takesTouches = false
+    /// How long the buttons take no touches, in seconds after the card appeared. The same with Reduce Motion,
+    /// where the card comes even sooner after the solve.
+    private static let touchHold = 1.0
+    /// A screen whose safe height is below this has no room for the island's line in the full-sized card.
+    private static let shortHeight: CGFloat = 760
 
     var body: some View {
+        let calm = reduceMotion || GardenStage.isFrozen
         ZStack {
             // Dims and blocks the solved puzzle underneath.
             GardenStyle.ink.opacity(0.28)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
 
-            VStack(spacing: 18) {
-                CreatureView(creature: guide, mood: .happy, size: 96)
+            GeometryReader { proxy in
+                // Where the height is short (an iPad mini on its side) a card with an island's line would
+                // end under the footer's grass: it is drawn tighter there, and clear of the footer.
+                let isShort = island != nil && proxy.size.height < Self.shortHeight
+                VStack(spacing: isShort ? 12 : 18) {
+                    ToyCreature(creature: guide, mood: shownHappy ? .happy : .idle, size: isShort ? 64 : 96, toy: true)
 
-                Text(GameCopy.challengeComplete)
-                    .font(.display(32))
-                    .foregroundStyle(GardenStyle.ink)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.7)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("challenge.complete")
+                    Text(GameCopy.challengeComplete)
+                        .font(.display(32))
+                        .foregroundStyle(GardenStyle.ink)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("challenge.complete")
 
-                HStack(spacing: 14) {
-                    ForEach(0..<ChallengeRules.maximumStars, id: \.self) { index in
-                        Image(systemName: index < stars ? "star.fill" : "star")
-                            .font(.system(size: 46, weight: .semibold))
-                            .foregroundStyle(index < stars ? GardenStyle.orange : GardenStyle.lightLine)
-                            .scaleEffect(index < shownStars ? 1 : 0.3)
-                            .opacity(index < shownStars ? 1 : 0)
+                    // When calm the stars are there at once, and their cues wait until the chime of the
+                    // last solve has ended, 1.1 s after it.
+                    CountedStars(
+                        stars: stars,
+                        soundOn: voice,
+                        firstCue: calm ? max(0, 1.1 - cardDelay) : 0.25,
+                        spacing: calm ? 0.17 : 0.22
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(GameCopy.stars(stars))
+
+                    Text(GameCopy.challengeResult(stars: stars))
+                        .font(.garden(.title3, weight: .semibold))
+                        .foregroundStyle(GardenStyle.ink)
+                        .accessibilityIdentifier("challenge.stars")
+
+                    if let island {
+                        Text(GameCopy.islandComplete(title: island))
+                            .font(.garden(.title3, weight: .semibold))
+                            .foregroundStyle(GardenStyle.ink)
+                            .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.7)
+                            .accessibilityIdentifier("challenge.island")
                     }
+
+                    BigActionButton(
+                        label: GameCopy.challengeToMap,
+                        symbol: "map.fill",
+                        tint: tint,
+                        identifier: "challenge.toMap",
+                        hint: "Går tilbake til Talløyene",
+                        sound: .paper,
+                        action: toMap
+                    )
+                    .allowsHitTesting(takesTouches)
+
+                    SecondaryActionButton(
+                        label: GameCopy.challengeAgain,
+                        symbol: "arrow.counterclockwise",
+                        tint: tint,
+                        identifier: "challenge.again",
+                        action: again
+                    )
+                    .allowsHitTesting(takesTouches)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(GameCopy.stars(stars))
-
-                Text(GameCopy.challengeResult(stars: stars))
-                    .font(.garden(.title3, weight: .semibold))
-                    .foregroundStyle(GardenStyle.ink)
-                    .accessibilityIdentifier("challenge.stars")
-
-                BigActionButton(
-                    label: GameCopy.challengeToMap,
-                    symbol: "map.fill",
-                    tint: tint,
-                    identifier: "challenge.toMap",
-                    hint: "Går tilbake til Talløyene",
-                    sound: .paper,
-                    action: toMap
-                )
-
-                SecondaryActionButton(
-                    label: GameCopy.challengeAgain,
-                    symbol: "arrow.counterclockwise",
-                    tint: tint,
-                    identifier: "challenge.again",
-                    action: again
-                )
-            }
-            .padding(30)
-            .frame(maxWidth: 440)
-            .background(.white, in: RoundedRectangle(cornerRadius: 32))
-            .overlay {
-                RoundedRectangle(cornerRadius: 32)
-                    .strokeBorder(GardenStyle.lightLine, lineWidth: 1.2)
-            }
-            .padding(24)
-        }
-        .onAppear(perform: revealStars)
-    }
-
-    private func revealStars() {
-        if reduceMotion {
-            shownStars = ChallengeRules.maximumStars
-            return
-        }
-        for index in 0..<ChallengeRules.maximumStars {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25 + 0.22 * Double(index)) {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.6)) {
-                    shownStars = index + 1
+                .padding(30)
+                .frame(maxWidth: 440)
+                .background(.white, in: RoundedRectangle(cornerRadius: 32))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 32)
+                        .strokeBorder(GardenStyle.lightLine, lineWidth: 1.2)
                 }
+                .cardDropIn()
+                // Outside the drop, which only moves the drawing: the edge is the one the card comes to rest at.
+                .reportsCardTop()
+                .padding(isShort ? 8 : 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, isShort ? GardenTuning.footerHeight : 0)
             }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.15))
+            guard !Task.isCancelled else { return }
+            shownHappy = true
+            try? await Task.sleep(for: .seconds(Self.touchHold - 0.15))
+            guard !Task.isCancelled else { return }
+            takesTouches = true
         }
     }
 }

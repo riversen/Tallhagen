@@ -12,23 +12,47 @@ final class TallhagenUITests: XCTestCase {
         // A simulator keeps its last orientation; the flows below assume portrait.
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
+        // On an iPadOS 17.0 simulator without a Norwegian voice the speech framework logs without end after the first
+        // sentence. When the system then cuts the process's log off, XCTest's own hook for that message
+        // (`runtime_issue_os_log_fault_callback`) crashes the app. No test reads the log, so the app keeps none.
+        app.launchEnvironment["OS_ACTIVITY_MODE"] = "disable"
+    }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
     }
 
     // MARK: Helpers
 
-    /// Launches with speech off. A level given here is pinned through the UserDefaults argument
-    /// domain for this process only; the solved counter is never pinned, because an argument
-    /// value would shadow the app's own writes for the whole run.
-    private func launch(level: LearningLevel? = nil, quiet: Bool = true) {
-        // Most tests silence speech through the argument domain; the sound-button test must not,
-        // because that argument would shadow the app's own default and its writes.
+    /// Launches silent and at rest unless told otherwise: speech and sound cues off (`quiet`), the music off
+    /// (`music`), and nothing that starts by itself (`still`: no count after a solve, no homecoming, no replay).
+    /// `probe` asks for the test-only element whose label lists what the stage has played. A level given here is
+    /// pinned through the UserDefaults argument domain for this process only; the solved counter is never pinned,
+    /// because an argument value would shadow the app's own writes for the whole run.
+    private func launch(level: LearningLevel? = nil, quiet: Bool = true, still: Bool = true, probe: Bool = false,
+                        music: Bool = false) {
+        // Most tests silence speech and sound cues through the argument domain; a test that presses one of the
+        // switches must not, because that argument would shadow the app's own default and its writes.
         if quiet {
             app.launchArguments += ["-speakNorwegian", "0"]
+        }
+        if !music {
+            app.launchArguments += ["-musicOn", "0"]
+        }
+        if still {
+            app.launchArguments += ["-stillGarden"]
+        }
+        if probe {
+            app.launchArguments += ["-stageProbe"]
         }
         if let level {
             app.launchArguments += ["-learningLevel", "\(level.rawValue)"]
         }
         app.launch()
+        waitForHome()
+    }
+
+    private func waitForHome() {
         // A fresh install opens the level chooser first; pick Til 20 so the home screen appears.
         let firstChoice = app.buttons["start.level.2"]
         if firstChoice.waitForExistence(timeout: 2) {
@@ -36,6 +60,12 @@ final class TallhagenUITests: XCTestCase {
         }
         // Generous: a cold launch on a busy Mac (a parallel build, two simulators) can take a while.
         XCTAssertTrue(app.staticTexts["Velg en lek"].waitForExistence(timeout: 20), "Home screen")
+    }
+
+    /// Looks at once and waits only when the element is not there yet: `waitForExistence` alone spends a second
+    /// before its first look, which is longer than some of what the garden plays.
+    private func appears(_ element: XCUIElement, within seconds: TimeInterval) -> Bool {
+        element.exists || element.waitForExistence(timeout: seconds)
     }
 
     /// Any element carrying an accessibility identifier, whatever its element type.
@@ -47,17 +77,53 @@ final class TallhagenUITests: XCTestCase {
 
     private func open(_ game: String) {
         let card = app.buttons["home.game.\(game)"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5), "Game card \(game)")
-        card.tap()
+        tapScrollingIfNeeded(card)
         XCTAssertTrue(app.buttons["game.back"].waitForExistence(timeout: 5), "Game screen opened")
     }
 
-    /// Scrolls the game content towards the element until it is hittable, then taps it.
+    /// Leaves the app and waits until it is in the background, so that the last value it stored has been handed
+    /// over before the process is ended: a tap that is followed by the end at once can lose its write.
+    private func putAppAway() {
+        XCUIDevice.shared.press(.home)
+        let away = XCTNSPredicateExpectation(predicate: NSPredicate { app, _ in
+            (app as? XCUIApplication)?.state != .runningForeground
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [away], timeout: 10), .completed, "The app has gone to the background")
+    }
+
+    /// Ends the process and starts it again with the same launch arguments.
+    private func relaunch() {
+        putAppAway()
+        app.terminate()
+        app.launch()
+        waitForHome()
+    }
+
+    /// Scrolls the game content towards the element until it is hittable and clear of the grass, then taps it.
     private func tapScrollingIfNeeded(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "Element exists: \(element)", file: file, line: line)
+        XCTAssertTrue(scrollUntilItExists(element), "Element exists: \(element)", file: file, line: line)
         scrollUntilHittable(element)
+        scrollClearOfTheGrass(element)
         XCTAssertTrue(element.isHittable, "Element hittable: \(element)", file: file, line: line)
+        let sound = app.buttons["sound.toggle"]
+        if sound.exists {
+            XCTAssertLessThanOrEqual(element.frame.maxY, sound.frame.minY, "Clear of the grass: \(element)", file: file, line: line)
+        }
+        let startsNewTask = element.identifier == "game.next"
         element.tap()
+        // A new task takes no touch for its first 0.4 s, so that a double tap on the button cannot answer it.
+        if startsNewTask { usleep(600_000) }
+    }
+
+    /// Gives the element the time to appear, then looks for it along the page: on a small screen a card of a lazy
+    /// grid does not exist until the page has come near it. First towards the end, then back past the start.
+    private func scrollUntilItExists(_ element: XCUIElement) -> Bool {
+        if appears(element, within: 5) { return true }
+        for attempt in 0..<12 {
+            if attempt < 4 { app.swipeUp() } else { app.swipeDown() }
+            if appears(element, within: 1) { return true }
+        }
+        return false
     }
 
     /// Swipes down when the element sits above the viewport and up when it sits below.
@@ -71,6 +137,49 @@ final class TallhagenUITests: XCTestCase {
             }
             attempts += 1
         }
+    }
+
+    /// Moves the page up by the least that brings the whole element above the sound button. The grass strip takes no
+    /// touches, so an element behind it counts as hittable although a child cannot see it, and a tap there does not
+    /// reach it on every system. Nothing moves when the element is clear already.
+    private func scrollClearOfTheGrass(_ element: XCUIElement) {
+        let sound = app.buttons["sound.toggle"]
+        guard sound.exists else { return }
+        var attempts = 0
+        while attempts < 6 {
+            let overlap = element.frame.maxY - sound.frame.minY
+            guard overlap > 0 else { return }
+            // Along the page's left margin, where no piece can be picked up, and held at the end so that it stops there.
+            let window = app.frame
+            let distance = min(overlap + 24, window.height * 0.5)
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 14, dy: window.height * 0.75))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
+                        withVelocity: .default, thenHoldForDuration: 0.1)
+            attempts += 1
+        }
+    }
+
+    /// Turns the simulator on its side and waits until the window has followed.
+    private func turnToLandscape() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { app, _ in
+            guard let frame = (app as? XCUIApplication)?.frame else { return false }
+            return frame.width > frame.height
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [turned], timeout: 5), .completed, "The window is in landscape")
+    }
+
+    /// The stage's probe while its list of events matches `pattern` ("*" stands for anything). Only a launch with
+    /// `probe: true` has the element.
+    private func stage(_ pattern: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'stage.probe' AND label LIKE %@", pattern)).firstMatch
+    }
+
+    /// What the stage has played since the launch, in order.
+    private func stageEvents() -> [String] {
+        element("stage.probe").label.split(separator: " ").map(String.init)
     }
 
     /// Brings a lazily rendered card grid on screen (its header is hittable) before counting cards.
@@ -105,6 +214,22 @@ final class TallhagenUITests: XCTestCase {
         firstNumber(of: element("home.solvedTotal"))
     }
 
+    /// The garden's sentence for a solved count: a flower for every task, a bush for ten and a tree for a hundred.
+    /// The garden has room for 999.
+    private func gardenSentence(solved total: Int) -> String {
+        let solved = min(total, 999)
+        func plants(_ count: Int, one: String, several: String) -> String? {
+            count == 0 ? nil : count == 1 ? one : "\(count) \(several)"
+        }
+        let parts = [
+            plants(solved / 100, one: "ett tre", several: "trær"),
+            plants(solved / 10 % 10, one: "1 busk", several: "busker"),
+            plants(solved % 10, one: "1 blomst", several: "blomster"),
+        ].compactMap { $0 }
+        guard let last = parts.last else { return "Hagen er tom." }
+        return parts.count == 1 ? "Hagen: \(last)." : "Hagen: \(parts.dropLast().joined(separator: ", ")) og \(last)."
+    }
+
     // MARK: Home and settings
 
     func testHomeShowsFourActivitiesAndLevel() {
@@ -134,9 +259,8 @@ final class TallhagenUITests: XCTestCase {
         XCTAssertTrue(element("home.level").waitForExistence(timeout: 5))
         XCTAssertEqual(element("home.level").label, "Valgt nivå: Til 30")
 
-        app.terminate()
-        app.launchArguments = []
-        app.launch()
+        // The arguments of the first launch name no level, so what the home screen shows now is what was stored.
+        relaunch()
         XCTAssertTrue(element("home.level").waitForExistence(timeout: 10))
         XCTAssertEqual(element("home.level").label, "Valgt nivå: Til 30", "Level survives relaunch")
 
@@ -144,10 +268,93 @@ final class TallhagenUITests: XCTestCase {
         app.buttons["home.settings"].tap()
         app.buttons["Til 20"].tap()
         app.buttons["settings.done"].tap()
+        putAppAway()
+    }
+
+    func testSettingsOffersTheMusicSwitch() {
+        // Neither switch is pinned: both must really be stored. What an earlier run left is read, not assumed.
+        launch(quiet: false, music: true)
+        openSettings()
+        let speech = app.switches["settings.speech"]
+        let music = app.switches["settings.music"]
+        let reset = app.buttons["settings.resetMap"]
+        XCTAssertTrue(reset.isHittable, "The map's reset is on screen without scrolling")
+        XCTAssertTrue(music.waitForExistence(timeout: 5), "The music switch")
+        XCTAssertLessThan(reset.frame.maxY, speech.frame.minY, "The sound switch lies below the map's reset")
+        XCTAssertLessThan(speech.frame.maxY, music.frame.minY + 1, "The music switch lies below the sound switch")
+
+        let initialSpeech = value(of: speech)
+        let initialMusic = value(of: music)
+        let flippedMusic = initialMusic == "1" ? "0" : "1"
+        if initialSpeech == "0" { flip(speech, to: "1") }                // the music switch follows only while sound is on
+        flip(music, to: flippedMusic)
+
+        // With sound off the music switch is out of play. A disabled control still reports itself enabled, so
+        // its value is what tells.
+        flip(speech, to: "0")
+        tapSwitch(music)
+        usleep(500_000)                                                  // a flip would show by now
+        XCTAssertEqual(value(of: music), flippedMusic, "Without sound the music switch does not move")
+        app.buttons["settings.done"].tap()
+
+        // Started again with sound off, so that the home screen reads nothing aloud.
+        relaunch()
+        XCTAssertEqual(app.buttons["sound.toggle"].label, "Lyd er av", "The sound setting survives a relaunch")
+        openSettings()
+        XCTAssertEqual(value(of: speech), "0", "The sound switch shows the stored setting")
+        XCTAssertEqual(value(of: music), flippedMusic, "The music setting survives a relaunch")
+
+        flip(speech, to: "1")
+        flip(music, to: initialMusic)
+        if initialSpeech == "0" { flip(speech, to: "0") }
+        XCTAssertEqual(value(of: music), initialMusic, "The music setting is as it was found")
+        XCTAssertEqual(value(of: speech), initialSpeech, "And so is the sound setting")
+        app.buttons["settings.done"].tap()
+        putAppAway()
+    }
+
+    private func openSettings() {
+        app.buttons["home.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Innstillinger"].waitForExistence(timeout: 5))
+    }
+
+    private func value(of control: XCUIElement) -> String {
+        control.value as? String ?? ""
+    }
+
+    /// Taps a Form row where its switch is drawn: a tap on the middle of the row need not flip it.
+    private func tapSwitch(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    }
+
+    private func flip(_ row: XCUIElement, to expected: String, file: StaticString = #filePath, line: UInt = #line) {
+        tapSwitch(row)
+        let flipped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [flipped], timeout: 3), .completed,
+                       "The switch goes to \(expected): \(value(of: row))", file: file, line: line)
+    }
+
+    /// On its side the home page is longer than the window. `isHittable` stays true for a card that is half behind
+    /// the grass, so the frames are compared.
+    func testHomePageEndsClearOfTheGrassInLandscape() {
+        launch(level: .practice)
+        turnToLandscape()
+        let solved = element("home.solvedTotal")
+        XCTAssertTrue(solved.waitForExistence(timeout: 5))
+        var last = CGFloat.infinity
+        var swipes = 0
+        while solved.frame.maxY < last, swipes < 8 {
+            last = solved.frame.maxY
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertGreaterThan(swipes, 1, "The page has been scrolled")
+        XCTAssertGreaterThanOrEqual(app.buttons["sound.toggle"].frame.minY - solved.frame.maxY, 90,
+                                    "The progress card ends clear of the grass")
     }
 
     func testLevelChooserOffersThreeRangesAndSoundButtonToggles() {
-        // No launch arguments at all: the stored level and sound setting must really change.
+        // Neither the level nor the sound setting is pinned: the stored values must really change.
         // The simulator keeps the app's stored sound setting between runs, so the test starts
         // from whatever it finds, flips it and restores it; the on-by-default behaviour of a
         // fresh install is a manual acceptance check (agent.md section 11).
@@ -159,6 +366,12 @@ final class TallhagenUITests: XCTestCase {
         let flippedSound = initialSound == "Lyd er på" ? "Lyd er av" : "Lyd er på"
         sound.tap()
         XCTAssertEqual(sound.label, flippedSound, "One tap flips the sound setting")
+        if flippedSound == "Lyd er på" {
+            sound.tap()
+            XCTAssertEqual(sound.label, "Lyd er av", "And the next tap flips it back")
+        }
+        relaunch()
+        XCTAssertEqual(sound.label, "Lyd er av", "The sound setting survives a relaunch")
 
         app.buttons["home.chooseLevel"].tap()
         for id in ["start.level.2", "start.level.4", "start.level.5"] {
@@ -180,8 +393,10 @@ final class TallhagenUITests: XCTestCase {
         XCTAssertTrue(app.buttons["start.level.2"].waitForExistence(timeout: 5))
         app.buttons["start.level.2"].tap()
         XCTAssertEqual(element("home.level").label, "Valgt nivå: Til 20")
-        sound.tap()
+        if initialSound == "Lyd er på" { sound.tap() }
         XCTAssertEqual(sound.label, initialSound, "Sound setting restored")
+        relaunch()
+        XCTAssertEqual(sound.label, initialSound, "The restored sound setting is the stored one")
     }
 
     // MARK: Tallverkstedet
@@ -225,6 +440,23 @@ final class TallhagenUITests: XCTestCase {
             guardCount += 1
         }
         XCTAssertEqual(element("workshop.equation").label, "6 pluss 4 er 10.", "Til 10 caps the total at 10")
+    }
+
+    /// The sum can be played: a tool like the reading beside it, which changes nothing.
+    func testWorkshopPlaysTheSum() {
+        launch(level: .practice, probe: true)
+        open("workshop")
+        let equation = element("workshop.equation")
+        XCTAssertTrue(equation.waitForExistence(timeout: 5))
+        let sum = equation.label
+        let play = app.buttons["workshop.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "The button that plays the sum")
+        tapScrollingIfNeeded(play)
+        XCTAssertTrue(appears(stage("*count*"), within: 2), "The sum counts itself")
+        XCTAssertEqual(equation.label, sum, "Playing the sum changes nothing")
+
+        tapScrollingIfNeeded(app.buttons["workshop.first.increase"])
+        XCTAssertEqual(equation.label, "4 pluss 4 er 8.", "A step still changes the sum")
     }
 
     // MARK: Finn tallvennen
@@ -358,6 +590,163 @@ final class TallhagenUITests: XCTestCase {
         XCTAssertEqual(solvedTotalOnHome(), solvedBefore + 1)
     }
 
+    /// Asks for a hint and reads the two pieces it names.
+    private func hintedPair(file: StaticString = #filePath, line: UInt = #line) -> (first: Int, second: Int) {
+        tapScrollingIfNeeded(app.buttons["build.hint"], file: file, line: line)
+        let hint = element("game.feedback")
+        XCTAssertTrue(hint.waitForExistence(timeout: 5), "Hint", file: file, line: line)
+        let pair = numbers(in: hint.label)
+        guard pair.count == 2 else {
+            XCTFail("Hint names two pieces: \(hint.label)", file: file, line: line)
+            return (0, 0)
+        }
+        return (pair[0], pair[1])
+    }
+
+    private func tapPiece(_ value: Int, file: StaticString = #filePath, line: UInt = #line) {
+        tapScrollingIfNeeded(app.buttons["build.piece.\(value)"].firstMatch, file: file, line: line)
+    }
+
+    /// Waits until the laid card has left the five. It is still found while it fades out, and when both pieces of a
+    /// hint have the same value a tap on "the other one" would go to its old place, where the next card is by then.
+    private func waitForTheLaidPieceToLeave(file: StaticString = #filePath, line: UInt = #line) {
+        let pieces = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'build.piece.'"))
+        let deadline = Date().addingTimeInterval(3)
+        while pieces.count != 4, Date() < deadline { usleep(100_000) }
+        XCTAssertEqual(pieces.count, 4, "The laid piece is no longer offered", file: file, line: line)
+    }
+
+    /// Follows the hint of the Bygg tallet task on screen. Nothing may hold back the way on: `game.next` is asked
+    /// for without a wait, whatever the garden is celebrating.
+    private func solveBuildTaskByTheHint(file: StaticString = #filePath, line: UInt = #line) {
+        let pair = hintedPair(file: file, line: line)
+        tapPiece(pair.first, file: file, line: line)
+        waitForTheLaidPieceToLeave(file: file, line: line)
+        tapPiece(pair.second, file: file, line: line)
+        let next = app.buttons["game.next"]
+        XCTAssertTrue(next.exists, "The next task is offered at the instant of the solve", file: file, line: line)
+        XCTAssertTrue(next.isHittable, "The next task can be tapped at once", file: file, line: line)
+    }
+
+    func testSolveCelebratesWithoutDelayingNext() {
+        launch(level: .practice, still: false, probe: true)
+        let solvedBefore = solvedTotalOnHome()
+        open("build")
+        solveBuildTaskByTheHint()
+        XCTAssertTrue(appears(stage("*puff*"), within: 2), "The grass celebrates")
+        XCTAssertTrue(appears(stage("*puff*count*"), within: 3), "The solution counts itself")
+
+        let next = app.buttons["game.next"]
+        tapScrollingIfNeeded(next)
+        XCTAssertFalse(next.exists, "One tap is enough")
+        // The new target may be the old number again, so what tells a new task is that nothing is laid yet.
+        let target = firstNumber(of: element("build.target"))
+        XCTAssertEqual(element("build.targetDots").label, "\(target) prikker", "The dots show the new target in one colour")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), 0, "Nothing is laid yet")
+
+        tapScrollingIfNeeded(app.buttons["game.back"])
+        let garden = element("home.garden")
+        XCTAssertTrue(garden.waitForExistence(timeout: 5), "The garden on the home screen")
+        XCTAssertEqual(garden.label, gardenSentence(solved: solvedBefore + 1), "The garden's sentence does not wait for its growth")
+        XCTAssertEqual(solvedTotalOnHome(), solvedBefore + 1)
+        XCTAssertTrue(appears(stage("*home*"), within: 2), "The homecoming plays")
+        // The probe tells of a stop only when a count was running, so this holds the order of the two screens (the
+        // one that appears ends what ran before it starts anything), not every way of cutting a homecoming short.
+        XCTAssertFalse(appears(stage("*home*stop*"), within: 2), "The screen that was left does not stop it")
+    }
+
+    /// On its side the page is longer than the window at Til 100, and what a solve adds would end behind the grass.
+    /// The page brings the way on into view by itself.
+    func testSolveBringsNextIntoViewInLandscape() {
+        launch(level: .hundred, still: false)
+        turnToLandscape()
+        open("build")
+        solveBuildTaskByTheHint()
+        let next = app.buttons["game.next"]
+        let sound = app.buttons["sound.toggle"]
+        // Read until the page has come to rest; nothing here moves it but the app. Where the way to the button would
+        // take the counted dots out of view, the page waits for the count first, for six seconds at the most.
+        let deadline = Date().addingTimeInterval(9)
+        while next.frame.maxY > sound.frame.minY, Date() < deadline { usleep(100_000) }
+        XCTAssertLessThanOrEqual(next.frame.maxY, sound.frame.minY, "The next task is offered clear of the grass")
+        XCTAssertGreaterThanOrEqual(next.frame.minY, app.frame.minY, "The whole button is in the window")
+        next.tap()
+        XCTAssertFalse(next.exists, "One tap is enough")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), 0, "A new task")
+        // The page returns to its top with the new task, so its number has not been left above the window.
+        let back = app.buttons["game.back"]
+        let settled = Date().addingTimeInterval(3)
+        while back.frame.minY < app.frame.minY, Date() < settled { usleep(100_000) }
+        XCTAssertGreaterThanOrEqual(back.frame.minY, app.frame.minY, "The page is back at its top")
+        let target = element("build.target")
+        XCTAssertGreaterThanOrEqual(target.frame.minY, app.frame.minY, "The new number is whole in the window")
+        XCTAssertLessThanOrEqual(target.frame.maxY, sound.frame.minY, "The new number is clear of the grass")
+    }
+
+    func testTargetDotsCountOnTapWithoutChangingTheTask() {
+        // At Til 10 a dot at a time is counted, so every count runs for more than two seconds: long enough to stop.
+        launch(level: .start, still: false, probe: true)
+        open("build")
+        let target = firstNumber(of: element("build.target"))
+        // The hint comes first: from here on nothing has to be scrolled or read between two taps.
+        let pair = hintedPair()
+        let piece = app.buttons["build.piece.\(pair.first)"].firstMatch
+        scrollUntilHittable(piece)
+        scrollClearOfTheGrass(piece)
+        let dots = element("build.targetDots")
+        XCTAssertTrue(dots.isHittable, "The dots and the pieces are on screen together")
+        let pieces = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'build.piece.'"))
+        let offered = (0..<pieces.count).map { pieces.element(boundBy: $0).identifier }
+        XCTAssertEqual(offered.count, 5, "Five pieces are offered")
+
+        dots.tap()
+        XCTAssertTrue(appears(stage("count"), within: 2), "A tap counts the dots")
+        dots.tap()
+        XCTAssertTrue(appears(stage("count stop"), within: 2), "A second tap stops the count")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), 0, "Counting lays nothing")
+        XCTAssertEqual(firstNumber(of: element("build.target")), target, "Counting keeps the target")
+        XCTAssertEqual((0..<pieces.count).map { pieces.element(boundBy: $0).identifier }, offered,
+                       "The same five pieces are in place")
+
+        dots.tap()
+        piece.tap()
+        XCTAssertTrue(appears(stage("count stop count stop"), within: 2), "A step stops the count")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), pair.first, "The step itself counts")
+
+        waitForTheLaidPieceToLeave()
+        tapPiece(pair.second)
+        XCTAssertTrue(app.buttons["game.next"].waitForExistence(timeout: 5), "The task can be solved")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), target)
+    }
+
+    /// The one run of the real audio path, short on purpose. It cannot hear anything: it shows that the count notes,
+    /// the chime, the guide's cell and the bed's changes of place go through the engine and that the app answers.
+    func testPlaysWithSoundAndMusicOn() {
+        app.launchArguments += ["-speakNorwegian", "1", "-musicOn", "1"]
+        launch(level: .start, quiet: false, still: false, probe: true, music: true)
+        XCTAssertEqual(app.buttons["sound.toggle"].label, "Lyd er på")
+        open("build")
+        solveBuildTaskByTheHint()
+        // The count waits for the success sentence, and right after a start of the device a voice can take
+        // seconds to begin. Where no voice can speak Norwegian the count does not wait.
+        XCTAssertTrue(appears(stage("*puff*count*done*"), within: 20), "The solution is counted after the sentence")
+
+        let next = app.buttons["game.next"]
+        tapScrollingIfNeeded(next)
+        XCTAssertFalse(next.exists, "A new task")
+        for _ in 0..<2 {
+            tapScrollingIfNeeded(app.buttons["game.back"])
+            XCTAssertTrue(element("home.garden").waitForExistence(timeout: 5), "Home again")
+            XCTAssertTrue(appears(stage("*home*"), within: 2), "The homecoming has played its notes")
+            XCTAssertEqual(homecomings(), 1, "Only the first return brought something new")
+            open("build")
+            XCTAssertTrue(element("build.target").waitForExistence(timeout: 5), "In the game again")
+            XCTAssertEqual(firstNumber(of: element("build.currentTotal")), 0)
+        }
+        tapScrollingIfNeeded(app.buttons["game.back"])
+        XCTAssertTrue(app.staticTexts["Velg en lek"].waitForExistence(timeout: 5), "The app still answers")
+    }
+
     // MARK: Talløyene
 
     /// The simulator keeps the map's stars between runs, so a test that needs a locked second
@@ -366,8 +755,7 @@ final class TallhagenUITests: XCTestCase {
     /// anything to reset is read from the stars sentence (a disabled Form button still reports
     /// itself as enabled).
     private func resetMapProgress() {
-        app.buttons["home.settings"].tap()
-        XCTAssertTrue(app.navigationBars["Innstillinger"].waitForExistence(timeout: 5))
+        openSettings()
         let stars = element("settings.mapStars")
         XCTAssertTrue(stars.waitForExistence(timeout: 5), "Map stars sentence in Settings")
         if !stars.label.hasPrefix("Ingen stjerner") {
@@ -443,7 +831,75 @@ final class TallhagenUITests: XCTestCase {
         launch(level: .practice)
         resetMapProgress()
         tapScrollingIfNeeded(app.buttons["home.map"])
+        playTheFirstStone()
+        cutBarsOnTheSecondStone(1)
 
+        app.buttons["map.back"].tap()
+        resetLocksTheMapAgain()
+    }
+
+    /// From the home screen: the reset in Settings locks everything but the first node again.
+    private func resetLocksTheMapAgain() {
+        XCTAssertTrue(app.buttons["home.settings"].waitForExistence(timeout: 5))
+        resetMapProgress()
+        tapScrollingIfNeeded(app.buttons["home.map"])
+        let second = app.buttons["map.node.bars-split-6"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertFalse(second.isEnabled, "Reset locks node 2 again")
+        XCTAssertTrue(app.buttons["map.node.bars-build-5"].isEnabled, "Node 1 stays open")
+    }
+
+    /// The same journey with everything that version 14 lets move: the card's breeze, the map's replay, the guides
+    /// and the homecomings. Then it leaves screens in the middle of all that. On iPadOS 17.0 a clock or an animator
+    /// that keeps running under a covered screen freezes the app, and one of the waits below runs out.
+    func testIslandMapStaysResponsiveWhileTheGardenMoves() {
+        launch(level: .practice, still: false, probe: true)
+        resetMapProgress()
+        tapScrollingIfNeeded(app.buttons["home.map"])
+        playTheFirstStone {
+            XCTAssertTrue(self.stage("*breeze*").exists, "The breeze runs above the card")
+        }
+        XCTAssertTrue(appears(stage("*breeze*replay*"), within: 2), "The map replays what was gained")
+        cutBarsOnTheSecondStone(1)
+
+        // The first return home brings five solved tasks, and the map is opened while they grow in the garden.
+        for _ in 0..<3 {
+            app.buttons["map.back"].tap()
+            tapScrollingIfNeeded(app.buttons["home.map"])
+            XCTAssertTrue(element("map.title").waitForExistence(timeout: 5), "On the map again")
+        }
+        XCTAssertEqual(homecomings(), 1, "Only the first return brought something new")
+
+        app.buttons["map.node.bars-split-6"].tap()
+        XCTAssertTrue(element("challenge.progress").waitForExistence(timeout: 5), "The second stone's task")
+        tapScrollingIfNeeded(app.buttons["challenge.back"])
+        XCTAssertTrue(element("map.title").waitForExistence(timeout: 5), "Back on the map")
+        // Three solved tasks grow for about a second and a half at the next return: long enough to leave in the middle.
+        cutBarsOnTheSecondStone(3)
+
+        app.buttons["map.back"].tap()
+        open("build")
+        XCTAssertEqual(homecomings(), 2, "A homecoming was playing when the game was opened")
+        for task in 1...3 {
+            solveBuildTaskByTheHint()
+            if task < 3 { tapScrollingIfNeeded(app.buttons["game.next"]) }
+        }
+        tapScrollingIfNeeded(app.buttons["game.back"])
+        open("build")
+        XCTAssertEqual(homecomings(), 3, "And so was the next one")
+        XCTAssertEqual(firstNumber(of: element("build.currentTotal")), 0, "The game answers")
+
+        tapScrollingIfNeeded(app.buttons["game.back"])
+        resetLocksTheMapAgain()
+    }
+
+    private func homecomings() -> Int {
+        stageEvents().filter { $0 == "home" }.count
+    }
+
+    /// From a map without stars: solves the four tasks of the first stone, taps through the completion card
+    /// (`onCard` runs while it stands) and reads the map at once, whatever is still moving on it.
+    private func playTheFirstStone(onCard: () -> Void = {}) {
         let first = app.buttons["map.node.bars-build-5"]
         let second = app.buttons["map.node.bars-split-6"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
@@ -467,42 +923,82 @@ final class TallhagenUITests: XCTestCase {
         }
         let toMap = app.buttons["challenge.toMap"]
         XCTAssertTrue(toMap.exists, "Completion card after the fourth task")
-        XCTAssertTrue(element("challenge.stars").label.hasPrefix("Du fikk"), "Stars sentence: \(element("challenge.stars").label)")
+        XCTAssertTrue(toMap.isHittable, "The way back to the map is on screen")
+        onCard()
+        let result = element("challenge.stars").label
+        XCTAssertTrue(result.hasPrefix("Du fikk"), "Stars sentence: \(result)")
+        XCTAssertFalse(element("challenge.island").exists, "One stone of four does not finish the island")
         keepScreenshot("Completion card after node 1")
+        // The card's buttons take no touches for its first second, although they count as hittable.
+        usleep(1_200_000)
         toMap.tap()
 
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(second.isEnabled, "Completing node 1 unlocks node 2")
         XCTAssertTrue(first.label.contains("stjerne"), "Node 1 shows its stars: \(first.label)")
+        let total = element("map.stars").label
+        XCTAssertEqual(numbers(in: total).first, numbers(in: result).first, "The total holds the new stars: \(total)")
+        XCTAssertTrue(total.contains("av 69"), "Star total: \(total)")
         XCTAssertFalse(app.buttons["map.node.bars-build-10"].isEnabled, "Node 3 stays locked")
         keepScreenshot("Talløyene after node 1: stars and an opened padlock")
+    }
 
-        // Node 2: cut a bar with the tap alternative (markers) instead of the swipe.
-        second.tap()
+    /// From the map: opens the second stone, cuts bars with the tap alternative (markers) instead of the swipe,
+    /// and returns to the map after that many tasks (fewer than the stone's four).
+    private func cutBarsOnTheSecondStone(_ tasks: Int) {
+        app.buttons["map.node.bars-split-6"].tap()
         XCTAssertTrue(element("bar.target").waitForExistence(timeout: 5))
-        let parts = numbers(in: element("bar.target").label)
-        XCTAssertEqual(parts.count, 3, "Prompt names the bar and both parts: \(element("bar.target").label)")
-        let total = parts[0]
-        XCTAssertEqual(parts[1] + parts[2], total, "Parts add up to the bar")
-        tapScrollingIfNeeded(app.buttons["bar.piece.\(total)"].firstMatch)
-        keepScreenshot("Del stolpen with cut markers")
-        tapScrollingIfNeeded(app.buttons["bar.cut.\(parts[1])"])
-        let feedback = element("game.feedback")
-        XCTAssertTrue(feedback.waitForExistence(timeout: 5))
-        XCTAssertTrue(feedback.label.hasSuffix("Kjempebra!"), "Cutting at the wanted place solves the task: \(feedback.label)")
-        XCTAssertTrue(app.buttons["game.next"].exists)
-        XCTAssertEqual(element("challenge.progress").label, "1 av 4 oppgaver løst")
+        for task in 1...tasks {
+            let parts = numbers(in: element("bar.target").label)
+            XCTAssertEqual(parts.count, 3, "Prompt names the bar and both parts: \(element("bar.target").label)")
+            let total = parts[0]
+            XCTAssertEqual(parts[1] + parts[2], total, "Parts add up to the bar")
+            tapScrollingIfNeeded(app.buttons["bar.piece.\(total)"].firstMatch)
+            if task == 1 { keepScreenshot("Del stolpen with cut markers") }
+            tapScrollingIfNeeded(app.buttons["bar.cut.\(parts[1])"])
+            let feedback = element("game.feedback")
+            XCTAssertTrue(feedback.waitForExistence(timeout: 5))
+            XCTAssertTrue(feedback.label.hasSuffix("Kjempebra!"), "Cutting at the wanted place solves the task: \(feedback.label)")
+            XCTAssertTrue(app.buttons["game.next"].exists)
+            XCTAssertEqual(element("challenge.progress").label, "\(task) av 4 oppgaver løst")
+            if task < tasks { tapScrollingIfNeeded(app.buttons["game.next"]) }
+        }
         tapScrollingIfNeeded(app.buttons["challenge.back"])
         XCTAssertTrue(element("map.title").waitForExistence(timeout: 5), "Back on the map")
+    }
 
-        // Reset in Settings locks everything but the first node again.
-        app.buttons["map.back"].tap()
-        XCTAssertTrue(app.buttons["home.settings"].waitForExistence(timeout: 5))
-        resetMapProgress()
+    /// Three of the first island's stones are pinned as done; the one that is left is a building task, which
+    /// finishes the island.
+    func testCompletionCardNamesAFinishedIsland() {
+        app.launchArguments += ["-islandStars", "bars-build-5=3,bars-split-6=3,bars-split-10=3"]
+        launch(level: .practice)
         tapScrollingIfNeeded(app.buttons["home.map"])
-        XCTAssertTrue(second.waitForExistence(timeout: 5))
-        XCTAssertFalse(second.isEnabled, "Reset locks node 2 again")
-        XCTAssertTrue(first.isEnabled, "Node 1 stays open")
+        let node = app.buttons["map.node.bars-build-10"]
+        XCTAssertTrue(node.waitForExistence(timeout: 5), "The island's last stone")
+        XCTAssertTrue(node.isEnabled, "Open, because the stone before it is done")
+        node.tap()
+        XCTAssertTrue(element("challenge.progress").waitForExistence(timeout: 5), "Status strip")
+        for task in 0..<4 {
+            solveBarBuildTaskByTapping(expectingCompletion: task == 3)
+            if task < 3 { tapScrollingIfNeeded(app.buttons["game.next"]) }
+        }
+        let island = element("challenge.island")
+        XCTAssertTrue(island.exists, "The card names the finished island")
+        XCTAssertTrue(island.label.contains("Stolpeøya"), "Island sentence: \(island.label)")
+        keepScreenshot("Completion card that names the finished island")
+        // The card's buttons take no touches for its first second, although they count as hittable.
+        usleep(1_200_000)
+        app.buttons["challenge.toMap"].tap()
+        XCTAssertTrue(element("map.title").waitForExistence(timeout: 5), "Back on the map")
+
+        // The pin hides the stored stars from the app but does not keep it from storing new ones: they are
+        // cleared in a launch without it.
+        putAppAway()
+        app.terminate()
+        app.launchArguments = []
+        launch(level: .practice)
+        resetMapProgress()
+        putAppAway()
     }
 
     /// The four bar nodes of the first island at three stars, pinned through the argument domain
@@ -533,8 +1029,9 @@ final class TallhagenUITests: XCTestCase {
         let pair = numbers(in: element("game.feedback").label)
         XCTAssertEqual(pair.count, 2, "Hint names two pieces: \(element("game.feedback").label)")
         guard pair.count == 2 else { return }
-        tapScrollingIfNeeded(app.buttons["build.piece.\(pair[0])"].firstMatch)
-        tapScrollingIfNeeded(app.buttons["build.piece.\(pair[1])"].firstMatch)
+        tapPiece(pair[0])
+        waitForTheLaidPieceToLeave()
+        tapPiece(pair[1])
         XCTAssertTrue(app.buttons["game.next"].waitForExistence(timeout: 5), "Task solved")
         XCTAssertEqual(progress.label, "1 av 4 oppgaver løst", "The node counts the solved task")
         keepScreenshot("Bygg tallet inside node 5 after one task")
@@ -611,7 +1108,8 @@ final class TallhagenUITests: XCTestCase {
         XCTAssertTrue(app.buttons["game.next"].waitForExistence(timeout: 5), "Following the hints opens the bud")
         XCTAssertTrue(feedback.label.hasPrefix("Knoppen åpnet seg"), "Solved feedback: \(feedback.label)")
         XCTAssertEqual(element("balance.stars").label, "3 stjerner", "The shortest solution earns three stars")
-        XCTAssertEqual(firstNumber(of: element("balance.moves")), moves, "Move count on screen")
+        // A single move is written out, because a Norwegian voice would read the digit in the wrong gender.
+        XCTAssertEqual(element("balance.moves").label, moves == 1 ? "ett trekk brukt" : "\(moves) trekk brukt", "Move count on screen")
         keepScreenshot("Likevekt: the bud has opened")
         tapScrollingIfNeeded(app.buttons["challenge.back"])
         XCTAssertTrue(element("map.title").waitForExistence(timeout: 5), "Back on the map")

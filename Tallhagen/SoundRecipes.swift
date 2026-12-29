@@ -1,11 +1,20 @@
 import Foundation
 
-// The quiet sounds that accompany a choice, a change and a success (version 12).
+// The quiet sounds that accompany a choice, a change and a success (version 12), tuned to the
+// garden's one key in version 14.
 //
 // They are synthesised here from a few lines of arithmetic instead of being recorded: every
 // cue is original, the app ships no sound files, and `Tests/run.sh` checks the waveforms like
 // the number rules (loudness, length, silent start and end, no DC offset, reproducibility).
 // `SoundCuePlayer` in Theme.swift turns them into audio buffers and plays them.
+//
+// Every cue with a pitch sits on the five tones that the count notes and the music use, C D E
+// G A (C major pentatonic), so nothing the app sounds is out of tune with the rest: the tick's
+// four variants are A5, C6, D6 and E6 over a body partial one octave below, the knock is a D4,
+// the chime rises through E5, G5 and C6 and the star is an E6. The chime and the star are
+// bells: the count notes are wooden mallet notes, as the chime was before, and a celebration
+// must never be heard as a number. `tonalFundamentals(for:)` lists the pitches, and the checks
+// hold them to the scale.
 //
 // All cues stay far below the speech: their peaks lie between about -28 and -22 dBFS, they
 // start and end in silence and none lasts more than two seconds. Nothing is shrill: the noise
@@ -17,14 +26,17 @@ enum SoundCue: String, CaseIterable {
     /// A choice: opening a game, the map or a map task, the next task, going back. A soft
     /// slide of paper.
     case paper
-    /// A change: a piece placed, a bar moved, a number stepped up or down. A small wooden tick.
+    /// A change that sounds no count notes: a bar chosen for cutting, sound switched on, a
+    /// selection cleared, or a step whose notes cannot play. A small wooden tick.
     case tick
     /// A refused move or a wrong answer: a soft, low, neutral knock, never a buzzer.
     case knock
-    /// A solved task: three soft rising mallet notes.
+    /// A solved task: three soft rising bell notes.
     case chime
     /// A finished task on Talløyene: a faint, distant ripple of applause.
     case applause
+    /// A star earned: one soft, high bell ting, the same for every star.
+    case star
 
     /// The highest sample value of the cue, full scale being 1 (0.05 is about -26 dBFS).
     var peak: Float {
@@ -34,6 +46,7 @@ enum SoundCue: String, CaseIterable {
         case .knock: return 0.05
         case .chime: return 0.075
         case .applause: return 0.045
+        case .star: return 0.04
         }
     }
 
@@ -42,12 +55,15 @@ enum SoundCue: String, CaseIterable {
         switch self {
         case .paper: return 3
         case .tick: return 4
-        case .knock, .chime, .applause: return 1
+        case .knock, .chime, .applause, .star: return 1
         }
     }
 
     /// The shortest time between two plays of this cue; a faster series is thinned out
-    /// (dragging the Del opp slider ticks at most about twenty times a second).
+    /// (dragging the Del opp slider ticks at most about twenty times a second). Stars are
+    /// counted one sixteenth note (0.17 s) apart, and the star's interval leaves 0.05 s of
+    /// slack below that step: a star that is played a little late must not silence the next
+    /// one. Two stars that close overlap by 0.04 s at most, in the faint end of the first.
     var minimumInterval: TimeInterval {
         switch self {
         case .paper: return 0.12
@@ -55,6 +71,7 @@ enum SoundCue: String, CaseIterable {
         case .knock: return 0.15
         case .chime: return 0.3
         case .applause: return 1.5
+        case .star: return 0.12
         }
     }
 }
@@ -77,6 +94,13 @@ struct SoundCueGate {
 enum SoundRecipes {
     static let sampleRate = 44_100.0
 
+    /// Whether the solved chime is a bell (the default) or the three mallet notes of versions 12
+    /// and 13. Pitches, timing, length and peak are the same either way. The mallet notes have
+    /// the partials of a count note, so three of them can be taken for three counted units:
+    /// `false` is the way back only if the bell is disliked on a real iPad. A lever in the
+    /// source, because the cues are rendered once, at launch.
+    static var chimeIsBell = true
+
     static func samples(for cue: SoundCue, variant: Int = 0) -> [Float] {
         let variant = max(0, variant) % cue.variants
         let raw: [Float]
@@ -86,9 +110,40 @@ enum SoundRecipes {
         case .knock: raw = knock()
         case .chime: raw = chime()
         case .applause: raw = applause()
+        case .star: raw = star()
         }
         return finished(raw, peak: cue.peak)
     }
+
+    /// The pitches at which a cue rings, in hertz: for the tick the tone and the body partial of
+    /// each variant in turn, for the chime its three notes. Each must be a tone of the scale
+    /// C D E G A, and the checks hold the recipes to that. The brief inharmonic partials that
+    /// make a knock a knock and a bell a bell are not listed, and paper and applause are noise
+    /// without a pitch.
+    static func tonalFundamentals(for cue: SoundCue) -> [Double] {
+        switch cue {
+        case .paper, .applause: return []
+        case .tick: return tickPitches.flatMap { [$0, $0 * tickBodyRatio] }
+        case .knock: return [knockFundamental]
+        case .chime: return chimeNotes.map { $0.frequency }
+        case .star: return [starPitch]
+        }
+    }
+
+    // MARK: Pitches
+
+    /// The tick's four variants: A5, C6, D6 and E6.
+    private static let tickPitches = [880.000, 1_046.502, 1_174.659, 1_318.510]
+    /// The tick's body partial lies one octave below its tone, so it is a tone of the scale too.
+    private static let tickBodyRatio = 0.5
+    /// The knock: D4.
+    private static let knockFundamental = 293.665
+    /// The chime: E5, G5 and C6, 75 ms apart, the last note the fullest.
+    private static let chimeNotes: [(frequency: Double, onset: Double, gain: Double)] = [
+        (659.255, 0.0, 0.82), (783.991, 0.075, 0.86), (1_046.502, 0.15, 1.0),
+    ]
+    /// The star: E6.
+    private static let starPitch = 1_318.510
 
     // MARK: Recipes
 
@@ -121,11 +176,11 @@ enum SoundRecipes {
         return out
     }
 
-    /// A small wooden tick: a damped tone with a lower body partial and a soft noise touch at the
-    /// very start. The four variants differ slightly in pitch.
+    /// A small wooden tick: a damped tone with a body partial one octave below and a soft noise
+    /// touch at the very start. The four variants are four tones of the scale, so a quick
+    /// series neither repeats one pitch nor leaves the key.
     private static func tick(variant: Int) -> [Float] {
-        let pitches = [1_010.0, 1_075.0, 1_145.0, 1_220.0]
-        let frequency = pitches[variant % pitches.count]
+        let frequency = tickPitches[variant % tickPitches.count]
         let count = sampleCount(0.08)
         var noise = CueNoise(seed: 0x71C4_0000 &+ UInt64(variant))
         var touch: Float = 0
@@ -134,7 +189,7 @@ enum SoundRecipes {
         for index in 0..<count {
             let t = time(index)
             let body = sin(2 * .pi * frequency * t) * exp(-t / 0.0105)
-                + 0.42 * sin(2 * .pi * frequency * 0.52 * t) * exp(-t / 0.017)
+                + 0.42 * sin(2 * .pi * frequency * tickBodyRatio * t) * exp(-t / 0.017)
             touch += touchCoefficient * (noise.next() - touch)
             let transient = Double(touch) * exp(-t / 0.0014) * 0.9
             out[index] = Float((body + transient) * raisedCosine(t / 0.0007))
@@ -143,9 +198,11 @@ enum SoundRecipes {
     }
 
     /// A soft, low knock: a damped low tone with one inharmonic partial, like a fingertip on
-    /// a wooden table. Pitched at 300 Hz, because small iPad speakers give little below that.
+    /// a wooden table. Pitched at D4, a tone of the scale and about as low as small iPad
+    /// speakers still carry; the partial at 2.61 times that pitch falls between two notes on
+    /// purpose, which keeps the knock a neutral thud and not a note.
     private static func knock() -> [Float] {
-        let fundamental = 300.0
+        let fundamental = knockFundamental
         let count = sampleCount(0.14)
         var noise = CueNoise(seed: 0x4B0C_0001)
         var touch: Float = 0
@@ -162,29 +219,52 @@ enum SoundRecipes {
         return out
     }
 
-    /// Three soft mallet notes rising through a major triad (E, G, C), each with a warm second
-    /// partial and a brief wooden fourth.
+    /// Three soft notes rising through a major triad (E, G, C) and ringing into one another:
+    /// bells by default, the mallet notes of versions 12 and 13 when `chimeIsBell` is false.
     private static func chime() -> [Float] {
         let duration = 1.05
         let count = sampleCount(duration)
-        let notes: [(frequency: Double, onset: Double, gain: Double)] = [
-            (659.255, 0.0, 0.82), (783.991, 0.075, 0.86), (1_046.502, 0.15, 1.0),
-        ]
+        let isBell = chimeIsBell
         var out = [Float](repeating: 0, count: count)
         for index in 0..<count {
             let t = time(index)
             var value = 0.0
-            for note in notes where t >= note.onset {
+            for note in chimeNotes where t >= note.onset {
                 let local = t - note.onset
-                let f = note.frequency
-                let tone = sin(2 * .pi * f * local) * exp(-local / 0.30)
-                    + 0.16 * sin(2 * .pi * 2 * f * local) * exp(-local / 0.11)
-                    + 0.06 * sin(2 * .pi * 4 * f * local) * exp(-local / 0.045)
-                value += note.gain * tone * raisedCosine(local / 0.006)
+                value += isBell
+                    ? bellNote(note.frequency, gain: note.gain, at: local)
+                    : malletNote(note.frequency, gain: note.gain, at: local)
             }
             out[index] = Float(value * raisedCosine((duration - t) / 0.12))
         }
         return out
+    }
+
+    /// One bell note of the chime, `t` seconds after it was struck: two partials three
+    /// thousandths apart in pitch, which shimmer two to three times a second, and a brief
+    /// inharmonic partial for the strike. Nothing rings at twice or four times the pitch, where
+    /// a count note has its partials: that is what tells the bell from a count.
+    ///
+    /// The pair is unequal on purpose (0.80 against 0.20). Where the two partials oppose each
+    /// other the note is 4.4 dB weaker, and by the time they agree again it has faded by more
+    /// than that, so the shimmer only makes the fading hesitate: once its last note has been
+    /// struck, the chime's level never climbs back by more than about 1 dB (the checks allow
+    /// 1.5 dB). A more evenly matched pair dips far deeper, and as the three notes dip at nearly
+    /// the same moment, the whole chime would swell again shortly after it had begun to fade.
+    private static func bellNote(_ f: Double, gain: Double, at t: Double) -> Double {
+        let tone = 0.80 * sin(2 * .pi * f * t) * exp(-t / 0.30)
+            + 0.20 * sin(2 * .pi * 1.003 * f * t) * exp(-t / 0.30)
+            + 0.10 * sin(2 * .pi * 2.76 * f * t) * exp(-t / 0.06)
+        return gain * tone * raisedCosine(t / 0.005)
+    }
+
+    /// One mallet note of the earlier chime, `t` seconds after it was struck: a warm second
+    /// partial and a brief wooden fourth.
+    private static func malletNote(_ f: Double, gain: Double, at t: Double) -> Double {
+        let tone = sin(2 * .pi * f * t) * exp(-t / 0.30)
+            + 0.16 * sin(2 * .pi * 2 * f * t) * exp(-t / 0.11)
+            + 0.06 * sin(2 * .pi * 4 * f * t) * exp(-t / 0.045)
+        return gain * tone * raisedCosine(t / 0.006)
     }
 
     /// A faint, distant ripple of applause: about a hundred short filtered noise claps whose
@@ -224,6 +304,25 @@ enum SoundRecipes {
             smooth += distance * (out[index] - smooth)
             let t = time(index)
             out[index] = smooth * Float(raisedCosine(t / 0.1) * raisedCosine((duration - t) / 0.7))
+        }
+        return out
+    }
+
+    /// One soft bell ting, a single high E: like the chime's bell a detuned pair with a brief
+    /// inharmonic strike partial, but short and dry, so that stars counted in a row stay
+    /// separate sounds. The two equal halves of the pair drift apart and cancel after 0.15 s,
+    /// so the ting has come to rest by itself when the release closes it.
+    private static func star() -> [Float] {
+        let duration = 0.16
+        let count = sampleCount(duration)
+        let f = starPitch
+        var out = [Float](repeating: 0, count: count)
+        for index in 0..<count {
+            let t = time(index)
+            let tone = 0.5 * sin(2 * .pi * f * t) * exp(-t / 0.09)
+                + 0.5 * sin(2 * .pi * 1.0025 * f * t) * exp(-t / 0.09)
+                + 0.12 * sin(2 * .pi * 2.76 * f * t) * exp(-t / 0.03)
+            out[index] = Float(tone * raisedCosine(t / 0.003) * raisedCosine((duration - t) / 0.03))
         }
         return out
     }

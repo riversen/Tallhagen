@@ -1,8 +1,8 @@
 import SwiftUI
 
 // Garden scenery: the palette tokens, the tuning constants, the screen backdrop (sky, sun,
-// clouds, hills and a flower field), a single flower, and the meadow strip that carries the
-// sound button and the home progress bed. Everything in this file is decoration drawn from
+// clouds, hills and a flower field), a single flower, and the meadow strip under the sound
+// button and at the foot of the home progress card. Everything in this file is decoration drawn from
 // SwiftUI shapes: hidden from VoiceOver, never hit-testable, and perfectly still under
 // Reduce Motion. Nothing here may look like a countable quantity next to a dot frame:
 // petals, leaves and clouds are ellipses, capsules and arcs; flower centres are flat yellow
@@ -38,13 +38,13 @@ extension GardenStyle {
     static let hillNear = Color(red: 0.53, green: 0.75, blue: 0.54)
     /// Stems, leaves, grass tufts and the ground ellipse under the sound capsule. Never under text.
     static let leaf = Color(red: 0.30, green: 0.58, blue: 0.40)
-    /// Leaf veins and the 1 pt outline on stems in the footer and bed (5.94:1 on white).
+    /// Leaf veins and the 1 pt outline on the stems of flowers (5.94:1 on white).
     static let leafDeep = Color(red: 0.18, green: 0.44, blue: 0.28)
 
     /// Home header signboard fill (white display text on it 5.56:1); hedgehog spines and feet,
-    /// butterfly body and antennae; the soil strip of the progress bed.
+    /// butterfly body and antennae; the soil strip of a planted meadow.
     static let soil = Color(red: 0.52, green: 0.38, blue: 0.26)
-    /// Lighter soil: the hedgehog's second spine layer, the chooser card posts, the bed surface.
+    /// Lighter soil: the hedgehog's second spine layer, the chooser card posts, the soil of a planted meadow.
     static let soilLight = Color(red: 0.71, green: 0.57, blue: 0.45)
     /// Outline of the signboard and of soil-coloured creature parts (8.77:1 on white).
     static let soilDeep = Color(red: 0.38, green: 0.27, blue: 0.18)
@@ -56,11 +56,11 @@ extension GardenStyle {
     /// Sun halo, the warm mesh point beside the sun, the snail's spiral ribbon, one daisy
     /// petal colour. The game wordmark lands on it (muted 5.34:1), never on the disc.
     static let sunGlow = Color(red: 1.00, green: 0.93, blue: 0.72)
-    /// Daisy petals, bed flowers, creature cheeks at 0.5, burst petals.
+    /// Daisy petals, creature cheeks at 0.5, petals of the stage's celebrations.
     static let petalPink = Color(red: 0.96, green: 0.68, blue: 0.76)
-    /// Tulip heads and one bed petal colour (never under text, ink 3.84:1).
+    /// Tulip heads (never under text, ink 3.84:1).
     static let petalRed = Color(red: 0.88, green: 0.40, blue: 0.42)
-    /// Second tulip colour, bed petal colour, burst petal; a light relative of purple that is
+    /// Second tulip colour, petals of the stage's celebrations; a light relative of purple that is
     /// never used at dot sizes as a filled circle.
     static let lilac = Color(red: 0.74, green: 0.62, blue: 0.90)
 
@@ -86,7 +86,7 @@ extension GardenStyle {
 // MARK: - Tuning
 
 /// Performance levers for the garden. Lower the frame rate or the plant counts first if an
-/// old iPad drops frames; the bloom cap keeps the progress bed bounded.
+/// old iPad drops frames; the bloom cap keeps a planted meadow bounded.
 enum GardenTuning {
     /// Minimum interval of the scenery and creature clocks: 20 frames per second.
     static let frameInterval: Double = 1.0 / 20
@@ -94,13 +94,27 @@ enum GardenTuning {
     static let flowerCountRegular = 9
     /// Plants in the pinned flower field at compact widths (Split View, Slide Over).
     static let flowerCountCompact = 3
-    /// Most flowers the home progress bed ever shows: one per solved task, and only what fits.
+    /// Most flowers a planted `GardenMeadow` ever shows, and only what fits. No screen plants one today.
     static let bloomCap = 40
     /// Height of the grass footer that carries the sound button, before the home-indicator area.
     static let footerHeight: CGFloat = 92
 }
 
 // MARK: - Backdrop
+
+/// True on a page that a full-screen cover hides: a cover need not tell what lies under it that it has disappeared.
+/// `GardenBackground` and `CreatureView` rest their clocks while it is set.
+private struct CoveredPageKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// See `CoveredPageKey`. Set with `.environment(\.isCovered, value)`.
+    var isCovered: Bool {
+        get { self[CoveredPageKey.self] }
+        set { self[CoveredPageKey.self] = newValue }
+    }
+}
 
 /// The full-screen garden behind a screen. Place it first in the ZStack where
 /// `GardenStyle.paper.ignoresSafeArea()` used to be.
@@ -126,6 +140,7 @@ struct GardenBackground: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.isCovered) private var isCovered
     /// False while a pushed game covers the home screen, so its clock does not run unseen.
     @State private var isOnScreen = true
 
@@ -133,7 +148,7 @@ struct GardenBackground: View {
         self.style = style
     }
 
-    private var isPaused: Bool { scenePhase != .active || !isOnScreen }
+    private var isPaused: Bool { scenePhase != .active || !isOnScreen || isCovered }
     private var increasedContrast: Bool { colorSchemeContrast == .increased }
     private var isCompact: Bool { horizontalSizeClass == .compact }
 
@@ -228,7 +243,7 @@ private struct SceneLayout {
         }
         switch variant {
         case .home:
-            // Behind the rotated "3 + 4 = 7" hero card, 57 pt below the header row.
+            // Behind the garden in the hero row, 57 pt below the header row; the large garden hides it.
             let columnRight = size.width / 2 + min(size.width, 1030) / 2 - 26
             return CGPoint(x: columnRight - 150, y: 232)
         case .chooser:
@@ -619,7 +634,7 @@ private struct GameBackdrop: View {
 
 /// One daisy in a `size` x `size` frame, rooted at the bottom centre: the sprout at a
 /// creature's feet and the side flowers of the footer. The same drawing code feeds the
-/// pinned flower field and the progress bed through the static `draw...` functions.
+/// pinned flower field and a planted meadow through the static `draw...` functions.
 ///
 /// Petals are ellipses, the centre is a flat yellow disc of 3.3 to 5.5 pt, the stem has a
 /// 1 pt `leafDeep` outline: nothing a child could mistake for a counted dot.
@@ -783,16 +798,16 @@ struct GardenFlower: View {
 // MARK: - Meadow
 
 /// A strip of grass: a middle-hill bump at the back, near grass with a wavy edge in front and
-/// a few tufts. With `bloomCount` above zero it becomes the home progress bed: one flower per
-/// solved task on a strip of soil that runs only as far as the flowers, planted in groups of
-/// five with a larger gap after every ten (like the dot frames), capped at
-/// `GardenTuning.bloomCap` and at what fits the width.
+/// a few tufts. The footer and the home progress card show it as grass alone, with a `bloomCount`
+/// of zero: the solved tasks grow in `GardenPlot`. A `bloomCount` above zero plants that many
+/// flowers on a strip of soil that runs only as far as they do, in groups of five with a larger
+/// gap after every ten (like the dot frames), capped at `GardenTuning.bloomCap` and at what fits
+/// the width.
 ///
 /// `width` fixes the strip's width; nil fills the container. The height is whatever the
-/// container proposes (76 pt for the bed, the footer's height under the sound button).
-/// Newly solved tasks grow from the soil when the home screen reappears; a reset clears the
-/// bed at once. Transitions run without animation under Reduce Motion. The bed is decoration:
-/// `home.solvedTotal` remains the only statement of progress.
+/// container proposes. New flowers grow from the soil when the strip reappears; a lower count
+/// shows at once. Transitions run without animation under Reduce Motion. The flowers are
+/// decoration: `home.solvedTotal` remains the only statement of progress in words.
 struct GardenMeadow: View {
     let width: CGFloat?
     let bloomCount: Int

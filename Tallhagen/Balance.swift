@@ -4,8 +4,9 @@ import SwiftUI
 // number is a closed flower bud (an original garden object) that opens to show its number when
 // it stands alone. Positive cards are warm filled tiles, inverse cards are cool dashed tiles with
 // a minus. Every card the child adds goes on the left and its mirror on the right (the mirror
-// is a translucent dashed ghost for a moment, then solid). An inverse card is seen arriving next
-// to the cards it takes away, and the pair vanishes with a small "0" puff. In the symbolic phase
+// arrives a moment later, a translucent dashed ghost at first, then solid), and each tray dips as
+// its card lands. An inverse card is seen arriving next to the cards it takes away, and the pair
+// vanishes with a small "0" puff. In the symbolic phase
 // a division rail under the board splits both sides into equal parts. The three phases scaffold
 // from pictures (dots only) through pictures with numerals and signs to symbols. Rules live in
 // MathLogic.swift (`BalanceRules`, `BalancePuzzle`), the state in GameSessions.swift
@@ -21,7 +22,8 @@ enum BalanceStyle {
     static let cell: CGFloat = 60
 }
 
-/// The hidden number: a closed bud that opens into a flower showing its number.
+/// The hidden number: a closed bud that opens into a flower showing its number. The petals unfold
+/// one after another and the number pops as the last of them settles (all of it at once when calm).
 struct BudView: View {
     let isOpen: Bool
     let number: Int
@@ -39,6 +41,8 @@ struct BudView: View {
                         .frame(width: size * 0.3, height: size * 0.52)
                         .offset(y: -size * 0.28)
                         .rotationEffect(.degrees(Double(index) * 60))
+                        // After the petal's own offset and turn, so it grows out of the middle.
+                        .petalUnfold(index: index, isOpen: isOpen)
                 }
                 Circle()
                     .fill(GardenStyle.yellow)
@@ -46,6 +50,8 @@ struct BudView: View {
                 Text("\(number)")
                     .font(.display(size * 0.3))
                     .foregroundStyle(GardenStyle.ink)
+                    // The number pops last: it is at rest 0.65 s after the solve, with the sixth petal.
+                    .solvedPop(order: 1, gap: 0.28)
             } else {
                 // A closed bud on a short stem with a leaf.
                 Capsule()
@@ -136,6 +142,40 @@ struct BalanceCardView: View {
     }
 }
 
+/// How the count of the right side shows on one card. `units` are the units the card holds, numbered
+/// on from card to card. The card that holds the counted unit swells, and at the solve itself the
+/// cards swell once in turn before anything is counted. While the count runs the cards it has not
+/// reached wait in a lighter tone, so that it can also be followed without sound. When calm this is
+/// all that is seen, and nothing swells. Only transforms and opacity, so the grid keeps its layout.
+private struct CountedCard: ViewModifier {
+    let units: Range<Int>
+    let lighting: BeadLighting?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Look: Equatable {
+        var scale: CGFloat = 1
+        var opacity = 1.0
+    }
+
+    func body(content: Content) -> some View {
+        let calm = reduceMotion || GardenStage.isFrozen
+        let look = look(calm: calm)
+        content
+            .scaleEffect(look.scale)
+            .opacity(look.opacity)
+            // Without a lighting there is no animation: a cancelled count clears the card at once.
+            .animation(lighting == nil ? nil : (Feel.countPulse(calm) ?? .easeOut(duration: 0.2)), value: look)
+    }
+
+    private func look(calm: Bool) -> Look {
+        guard let lighting else { return Look() }
+        // `lit` says what is counted only while the count dims.
+        let isWaiting = lighting.dims && units.lowerBound >= lighting.lit
+        return Look(scale: units.overlaps(lighting.pulse) && !calm ? 1.08 : 1, opacity: isWaiting ? 0.45 : 1)
+    }
+}
+
 /// An inverse card meeting the amount it takes away; shown for a moment where the pair vanishes.
 /// It always shows the amount that cancelled (plus 2 and minus 2), also when a bigger card was
 /// changed into smaller ones first.
@@ -152,6 +192,7 @@ struct BalanceView: View {
     @AppStorage(StorageKey.speakNorwegian) private var voice = true
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.challengeHost) private var challenge
+    @Environment(\.gardenStage) private var stage
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var session: BalanceSession
@@ -159,8 +200,15 @@ struct BalanceView: View {
     @State private var ghostIDs: Set<UUID> = []
     /// Inverse cards vanishing with what they took, one per side.
     @State private var bursts: [CancelBurst] = []
-    /// Clears the ghost and the bursts; cancelled when a new board starts or the view goes.
+    /// Rises with every card that is laid: the trays dip once for each new value.
+    @State private var moveToken = 0
+    /// The cards of the last plus move that have landed: the left one at once, its mirror a moment later.
+    @State private var landedIDs: Set<UUID> = []
+    /// Lands the mirror and clears the ghost and the bursts; cancelled when a new board starts or the view goes.
     @State private var effectTask: Task<Void, Never>?
+
+    /// How long the right side follows the left: the mirror card, its landing and the tray's dip.
+    private static let mirrorDelay = 0.12
 
     init(phase: BalancePhase) {
         self.phase = phase
@@ -168,6 +216,12 @@ struct BalanceView: View {
     }
 
     private var tint: Color { GardenStyle.tealDeep }
+    private var calm: Bool { reduceMotion || GardenStage.isFrozen }
+
+    /// The revealed number, counted on the cards of the right side; nil until the board is solved.
+    private var solvedCount: TonePlan? {
+        SessionTones.balance(before: session, after: session, outcome: .solved)
+    }
 
     var body: some View {
         GameScaffold(
@@ -268,6 +322,7 @@ struct BalanceView: View {
                 side(isLeft: true)
                 post
                 side(isLeft: false)
+                    .countAction("balance.right") { solvedCount }
             }
             // The beam the two trays rest on.
             Capsule()
@@ -288,6 +343,7 @@ struct BalanceView: View {
             RoundedRectangle(cornerRadius: 24)
                 .strokeBorder(GardenStyle.lightLine, lineWidth: 1.2)
         }
+        .solvedGlow(tint: tint, cornerRadius: 24)
     }
 
     private var post: some View {
@@ -311,22 +367,14 @@ struct BalanceView: View {
         // Both sides use one card size, so a mirror always looks like the card it mirrors.
         let compact = max(session.leftCards.count + session.coefficient, session.rightCards.count) > 4
         return VStack(spacing: 10) {
-            // Cards wrap onto new rows instead of running off the side.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: BalanceStyle.cell, maximum: BalanceStyle.cell + 12), spacing: 8)], spacing: 8) {
+            Group {
                 if isLeft {
-                    ForEach(0..<session.coefficient, id: \.self) { _ in
-                        BudView(isOpen: session.isSolved, number: session.unknown, size: compact ? 48 : 56)
+                    cardGrid(cards, isLeft: true, compact: compact, lighting: nil)
+                } else {
+                    // Only this grid is drawn again at a step of the count, and only a solved board is lit.
+                    CountedFrame("balance.right", plan: { solvedCount }) { lighting in
+                        cardGrid(cards, isLeft: false, compact: compact, lighting: session.isSolved ? lighting : nil)
                     }
-                }
-                ForEach(cards) { card in
-                    BalanceCardView(
-                        value: card.value,
-                        isInverse: card.isInverse,
-                        phase: phase,
-                        isGhost: ghostIDs.contains(card.id),
-                        compact: compact
-                    )
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                 }
             }
             // Two rows high from the start: a side holds at most five cards (plus up to three buds),
@@ -343,6 +391,7 @@ struct BalanceView: View {
                         .transition(.asymmetric(insertion: .scale(scale: 0.7).combined(with: .opacity), removal: .move(edge: .top).combined(with: .opacity)))
                 }
             }
+            .trayDip(trigger: moveToken, delay: isLeft ? 0 : Self.mirrorDelay)
             Text(isLeft ? "Venstre" : "Høyre")
                 .font(.garden(.caption, weight: .bold))
                 .foregroundStyle(GardenStyle.muted)
@@ -353,6 +402,44 @@ struct BalanceView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(sideLabel(isLeft: isLeft, amount: amount))
         .accessibilityIdentifier(isLeft ? "balance.left" : "balance.right")
+    }
+
+    /// The buds (on the left) and the cards of one side.
+    private func cardGrid(_ cards: [BalanceCard], isLeft: Bool, compact: Bool, lighting: BeadLighting?) -> some View {
+        // Cards wrap onto new rows instead of running off the side.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: BalanceStyle.cell, maximum: BalanceStyle.cell + 12), spacing: 8)], spacing: 8) {
+            if isLeft {
+                ForEach(0..<session.coefficient, id: \.self) { _ in
+                    BudView(isOpen: session.isSolved, number: session.unknown, size: compact ? 48 : 56)
+                }
+            }
+            ForEach(cards) { card in
+                BalanceCardView(
+                    value: card.value,
+                    isInverse: card.isInverse,
+                    phase: phase,
+                    isGhost: ghostIDs.contains(card.id),
+                    compact: compact
+                )
+                .modifier(CountedCard(units: units(of: card, in: cards), lighting: lighting))
+                .landing(trigger: landedIDs.contains(card.id) ? 1 : 0, momentum: false)
+                .transition(cardTransition(card))
+            }
+        }
+    }
+
+    /// The units a card holds, numbered on from card to card in drawing order.
+    private func units(of card: BalanceCard, in cards: [BalanceCard]) -> Range<Int> {
+        let start = cards.prefix { $0.id != card.id }.reduce(0) { $0 + $1.value }
+        return start..<(start + card.value)
+    }
+
+    /// The mirror of the card just laid comes in a moment after it; every other card comes and goes
+    /// with the move.
+    private func cardTransition(_ card: BalanceCard) -> AnyTransition {
+        let plain: AnyTransition = reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity)
+        guard !calm, session.lastEffect?.rightCard?.id == card.id else { return plain }
+        return .asymmetric(insertion: plain.animation(Feel.pop(calm)?.delay(Self.mirrorDelay)), removal: plain)
     }
 
     private func sideLabel(isLeft: Bool, amount: Int) -> String {
@@ -434,8 +521,12 @@ struct BalanceView: View {
     // MARK: Actions
 
     private func add(value: Int, inverse: Bool) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
             session.add(value: value, inverse: inverse)
+        }
+        if outcome == .progress || outcome == .solved {
+            moveToken += 1
         }
         if outcome == .progress || outcome == .solved, !reduceMotion, let effect = session.lastEffect {
             if inverse {
@@ -443,27 +534,41 @@ struct BalanceView: View {
                 withAnimation(Motion.quick(reduceMotion)) {
                     bursts = [CancelBurst(isLeft: true, value: value), CancelBurst(isLeft: false, value: value)]
                 }
-            } else if let mirror = effect.rightCard {
+                scheduleEffectsEnd()
+            } else if let card = effect.leftCard, let mirror = effect.rightCard {
                 ghostIDs = [mirror.id]
+                landedIDs = [card.id]
+                scheduleEffectsEnd(landing: mirror.id)
             }
-            scheduleEffectsEnd()
         }
-        finish(outcome)
+        finish(outcome, before: before)
     }
 
     private func divide(by divisor: Int) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
             session.divide(by: divisor)
         }
-        finish(outcome)
+        finish(outcome, before: before)
     }
 
-    /// Ends the ghost and the bursts after a moment, unless a new board or a new move came first.
-    private func scheduleEffectsEnd() {
+    /// Lands the mirror card, then ends the ghost and the bursts after a moment, unless a new board or
+    /// a new move came first.
+    private func scheduleEffectsEnd(landing mirror: UUID? = nil) {
         effectTask?.cancel()
         effectTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.8))
+            // The ghost and the bursts stay 0.8 s in all, whether a mirror lands on the way or not.
+            var remaining = 0.8
+            if let mirror {
+                try? await Task.sleep(for: .seconds(Self.mirrorDelay))
+                guard !Task.isCancelled else { return }
+                landedIDs.insert(mirror)
+                remaining -= Self.mirrorDelay
+            }
+            try? await Task.sleep(for: .seconds(remaining))
             guard !Task.isCancelled else { return }
+            // A card that has landed is at rest: it must not land again if it is ever drawn anew.
+            landedIDs = []
             withAnimation(.easeOut(duration: 0.35)) {
                 ghostIDs = []
                 bursts = []
@@ -471,7 +576,7 @@ struct BalanceView: View {
         }
     }
 
-    private func finish(_ outcome: AnswerOutcome) {
+    private func finish(_ outcome: AnswerOutcome, before: BalanceSession) {
         guard outcome != .ignored else { return }
         if outcome == .solved {
             solvedTotal += 1
@@ -486,7 +591,8 @@ struct BalanceView: View {
         if outcome == .progress, UIAccessibility.isVoiceOverRunning, let feedback = sentence {
             sentence = feedback + " Vekten viser nå: " + session.equation + "."
         }
-        GameFeedback.react(to: outcome, feedback: sentence, voiceEnabled: voice)
+        GameFeedback.react(to: outcome, feedback: sentence, voiceEnabled: voice,
+                           tones: SessionTones.balance(before: before, after: session, outcome: outcome), stage: stage)
     }
 
     private func showHint() {
@@ -511,6 +617,7 @@ struct BalanceView: View {
         withAnimation(Motion.quick(reduceMotion)) {
             session = BalanceSession(phase: phase)
             ghostIDs = []
+            landedIDs = []
             bursts = []
         }
         speakPromptIfEnabled()

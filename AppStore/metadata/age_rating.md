@@ -10,7 +10,7 @@ The first dialog lists in-app controls and capabilities and asks you to tick the
 
 | Item | Answer | Why |
 | --- | --- | --- |
-| Parental Controls | No | The Settings screen chooses the number range, turns speech on or off and resets the solved-task count and the stars on the island map. These are ordinary settings; they do not restrict content or features, so they are not parental controls in Apple's sense. |
+| Parental Controls | No | The Settings screen chooses the number range, turns sound and music on or off and resets the solved-task count and the stars on the island map. These are ordinary settings; they do not restrict content or features, so they are not parental controls in Apple's sense. |
 | Age Assurance | No | The app never asks for or checks anyone's age. |
 | Unrestricted Web Access | No | No browser, no web view, no links. |
 | User-Generated Content | No | Nothing a user creates is shared with anyone. |
@@ -43,8 +43,9 @@ Go through each section of the progress bar and choose the lowest option, **None
 
 Notes for anyone who hesitates on a line:
 
-- Contests: the app has no rankings, leaderboards, prizes or competition between users. The count of solved tasks, the flower bed and the stars on the island map (Talløyene) are private encouragement on one iPad and are never compared with anyone. "None" is correct.
-- Violence: the guide creatures only idle, and hop or flap once when a puzzle is solved. Nothing is harmed, and nothing reacts to a wrong answer.
+- Contests: the app has no rankings, leaderboards, prizes or competition between users. The count of solved tasks, the garden that shows the same count as trees, bushes and flowers, and the stars on the island map (Talløyene) are private encouragement on one iPad and are never compared with anyone. "None" is correct.
+- Loot boxes: nothing is random in what a child is given and nothing is bought. The garden and the stars follow from the solved tasks alone. "No" is correct.
+- Violence: the guide creatures idle, hop or flap when a puzzle is solved, bob to their own short tune, and do a small trick when tapped on the map, the level chooser or a completion card. Nothing is harmed, and nothing reacts to a wrong answer.
 - Medical or wellness: there is no health content; the app teaches numbers.
 - If the form shows a question that is not listed here, the answer for Tallhagen is still None or No, for the same reason: the app contains only number puzzles and a garden.
 
@@ -98,9 +99,9 @@ Choose "Not Applicable" in Step 3 only together with all of these replacements, 
 - `nb-NO/subtitle.txt`: `Tell, bygg og del opp tall`
 - `en-US/subtitle.txt`: `Math with dots, in Norwegian`
 - `nb-NO/keywords.txt`: remove `barn` and `førskole`; `en-US/keywords.txt`: remove `kids`, `children` and `preschool`
-- first two sentences of `nb-NO/description.txt`: `Tallhagen er et rolig mattespill der tallene vises som prikker, stolper og brikker man kan telle, så et tall blir en mengde man kan se, ikke bare et tegn på skjermen.`
-- first two sentences of `en-US/description.txt`: `Tallhagen (Norwegian for "the number garden") is a calm math game in which numbers are shown as dots, bars and blocks you can count, so a number becomes a quantity you can see, not just a symbol on the screen.`
-- `nb-NO/promotional_text.txt` and `en-US/promotional_text.txt`: drop "for ages 6 to 8" and any mention of children
-- reword the remaining sentences that say "barnet" / "the child" (for example "Barnet bygger et måltall" becomes "Man bygger et måltall"), and the first sentence of `review_notes.md`
+- first two sentences of `nb-NO/description.txt`: `Tallhagen er et lekent mattespill uten stress der tallene vises som prikker, stolper og brikker man kan telle, så et tall blir en mengde man kan se og høre, ikke bare et tegn på skjermen.`
+- first two sentences of `en-US/description.txt`: `Tallhagen (Norwegian for "the number garden") is a playful math game without pressure in which numbers are shown as dots, bars and blocks you can count, so a number becomes a quantity you can see and hear, not just a symbol on the screen.`
+- `nb-NO/promotional_text.txt` and `en-US/promotional_text.txt`: drop "for ages 6 to 8" and any mention of children ("barnet ser, hører og bygger tall" becomes "se, hør og bygg tall")
+- reword the remaining sentences that say "barnet" / "the child" (for example "Barnet bygger et måltall" becomes "Man bygger et måltall"), the release notes in both languages, and the first sentence of `review_notes.md`
 
 Then re-measure the files (`LIMITS.md`) before pasting. The privacy policy may keep its wording; it is not store metadata.

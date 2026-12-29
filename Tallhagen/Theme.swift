@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 import UIKit
 
-// Design tokens, the activity catalog, persistence keys, speech, haptics and motion helpers.
+// Design tokens, the activity catalog, persistence keys, speech, sound cues, haptics and motion helpers.
 // Keep voice handling in one place; use only Apple APIs available on iPadOS.
 
 enum GardenStyle {
@@ -49,6 +49,9 @@ enum StorageKey {
     /// Version 8: stars per map node as "nodeID=stars,…" (see `MapProgress`). Unlocks are derived
     /// from it, so no second key exists; Settings resets it separately from `solvedTotal`.
     static let islandStars = "islandStars"
+    /// Version 14: whether the garden's music plays, under the sound switch. A setting, not progress, so
+    /// nothing resets it; an absent value means on.
+    static let musicOn = "musicOn"
 }
 
 extension LearningLevel {
@@ -146,25 +149,75 @@ struct VoiceCandidate: Equatable {
 ///
 /// Menus use `narrate`: an intro sentence followed by one phrase per choice. While a choice
 /// is being spoken, `narratedItem` holds its identifier so the matching card can glow.
+///
+/// Since version 14 the voice also tells the rest of the app when it speaks (`isIdle`, `voiceAudible`,
+/// `bedDucked` and the gate handlers), so that the garden's music and the count notes keep out of its
+/// way, and it judges whether the synthesizer can be believed (`health`): one that has given up must
+/// not hold the garden silent. Call everything on the main thread.
+///
+/// The installed voices are looked through off the main thread, because a system that has just been started
+/// can take many seconds to list them, and the app would stand still for as long. Speech that is asked for
+/// before the first answer is kept and asked for again when the answer is in; until then the synthesizer is
+/// left alone.
 final class NorwegianVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     static let shared = NorwegianVoice()
     private let synthesizer = AVSpeechSynthesizer()
 
     /// Identifier of the menu choice being spoken right now, or nil between choices and when idle.
     @Published private(set) var narratedItem: String?
-    private var narrationItems: [ObjectIdentifier: String] = [:]
+    /// The menu choice that a queued utterance names, by the utterance's serial number.
+    private var narrationItems: [Int: String] = [:]
 
+    /// When speech is queued, audible or just over (version 14), so that the music and the count notes
+    /// can keep out of the voice's way. Not published: the menus observe this object, and a sentence
+    /// that starts or ends must not re-evaluate them.
+    private(set) var gate = SpeechGate()
+    private var gateHandlers: [(id: Int, handler: () -> Void)] = []
+    private var lastGateHandlerID = 0
+
+    /// Whether the synthesizer can be believed when it claims to speak. One that has given up or hangs
+    /// goes on claiming it, and the gate would hold the music back and refuse every count note for as
+    /// long: the voice reports here what it hands over and what comes back, and frees the gate in the
+    /// turn in which this judgement turns failing. Not published, for the gate's reason.
+    private(set) var health = VoiceHealth()
+    /// Every utterance that the health waits for, with its serial number. The object itself is kept: while
+    /// it is here no other utterance can have its `ObjectIdentifier`, so what the synthesizer reports of
+    /// one utterance is never taken for another's.
+    private var handed: [ObjectIdentifier: (utterance: AVSpeechUtterance, id: Int)] = [:]
+    private var lastUtteranceID = 0
+    /// When the synthesizer is next asked whether it still speaks; nil while the gate holds no speech.
+    private var pollDue: Double?
+    /// The next date at which one of the gate's three answers changes by the clock alone, as it stood at the
+    /// end of the last turn; nil when none lies ahead. It is kept from turn to turn and not asked for anew,
+    /// because the gate only names dates that are still to come: a turn that ended just after such a date,
+    /// before the timer had fired for it, would otherwise make the handlers miss it.
+    private var deadlineDue: Double?
+    /// The one timer of the gate and the health, armed for whatever comes due first.
+    private var gateWork: DispatchWorkItem?
+    /// True when the gate was told something in this turn: the handlers are called once, at the end of the turn.
+    private var handlersDue = false
+    /// Changes whenever the stop that an interruption notice has put off is no longer wanted: the synthesizer
+    /// has been stopped in the meantime, a sentence that waits for the voice was asked for after the notice, or
+    /// a later notice has put off a stop of its own.
+    private var silenceGeneration = 0
+
+    /// What the last search among the installed voices found; nil before the first answer, and also when the
+    /// system has no Norwegian voice to give.
     private var cachedVoice: AVSpeechSynthesisVoice?
-    private var voiceNeedsRefresh = true
+    /// False until the first search has answered, true for good afterwards. While it is false the synthesizer
+    /// is neither told nor asked anything: it holds nothing, and any question to it could wait for the same
+    /// slow start of the speech framework that the search waits for.
+    private var voiceIsKnown = false
+    /// True while a search runs. There is never more than one.
+    private var searchRuns = false
+    /// True when the installed voices changed while a search was running: its answer may be out of date, so
+    /// one more search follows it.
+    private var searchAgain = false
+    /// The speech that was asked for before the voice was known, in order. Each entry makes its call again.
+    private var held: [() -> Void] = []
 
-    /// The best installed Norwegian voice, chosen again after the installed voices change.
-    private var voice: AVSpeechSynthesisVoice? {
-        if voiceNeedsRefresh {
-            cachedVoice = Self.installedNorwegianVoice()
-            voiceNeedsRefresh = false
-        }
-        return cachedVoice
-    }
+    /// The best installed Norwegian voice as far as it is known. Reading it never asks the system.
+    private var voice: AVSpeechSynthesisVoice? { cachedVoice }
 
     private override init() {
         super.init()
@@ -175,11 +228,68 @@ final class NorwegianVoice: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
             name: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
             object: nil
         )
+        // Nobody watches a sentence while the app is away or while other audio has interrupted it: the
+        // voice stops itself there, so that nothing waits for a synthesizer that the system holds back,
+        // and no sentence goes on after a return. Not when the app merely resigns active: Control Centre
+        // or a banner must not cut a sentence.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(audioSessionWasInterrupted(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        findVoice()
     }
 
     @objc private func availableVoicesDidChange() {
-        voiceNeedsRefresh = true
+        onMain { self.findVoice() }
     }
+
+    @objc private func appDidEnterBackground() {
+        onMain { self.stop() }
+    }
+
+    @objc private func audioSessionWasInterrupted(_ notification: Notification) {
+        let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+            .flatMap(AVAudioSession.InterruptionType.init)
+        guard type == .began else { return }
+        onMain {
+            // The speech framework handles the same notice on threads of its own, and a stop that reached the
+            // synthesizer in this turn has locked those threads for good (seen on iPadOS 26.5: the synthesizer
+            // then took no further sentence, and whoever asked it anything waited for ever). So the voice lets
+            // go of what it waits for at once, which frees the gate, and silences the synthesizer a moment later.
+            // Only if nothing else has stopped it by then (a sentence that is asked for after the notice stops
+            // the old one itself, and is not this stop's to cut) and no later notice has come in between.
+            self.halt(sparingSynthesizer: true)
+            self.endTurn()
+            self.silenceGeneration += 1
+            let generation = self.silenceGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.silenceAfterInterruption) {
+                if self.silenceGeneration == generation { self.stop() }
+            }
+        }
+    }
+
+    /// The voice's state belongs to the main thread: a notification that arrives elsewhere hops there first.
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    /// True while the app is in the background. Nothing is handed to the synthesizer then: a sentence that is
+    /// asked for after the app was left (a stone's completion sentence comes a second after its last task)
+    /// would wait there for as long as the app is away, hold the gate, and count against the voice at the
+    /// return. Such a sentence is never spoken; the screen shows it.
+    private var appIsInBackground: Bool { UIApplication.shared.applicationState == .background }
 
     // MARK: Voice choice
 
@@ -202,6 +312,52 @@ final class NorwegianVoice: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         language.lowercased().hasPrefix("nb")
     }
 
+    /// Looks for the best installed voice off the main thread and brings the answer back to it. The voice in
+    /// use stays in use until then.
+    private func findVoice() {
+        guard !searchRuns else {
+            searchAgain = true
+            return
+        }
+        searchRuns = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = Self.installedNorwegianVoice()
+            DispatchQueue.main.async { self.searchEnded(with: found) }
+        }
+    }
+
+    /// Takes the answer of a search. The first one also releases the speech that waited for it: every call is
+    /// made again as if its caller made it now, so what forbids speech is judged by the present state of the
+    /// app, and a delay counts from now.
+    private func searchEnded(with found: AVSpeechSynthesisVoice?) {
+        cachedVoice = found
+        searchRuns = false
+        if searchAgain {
+            searchAgain = false
+            findVoice()
+        }
+        guard !voiceIsKnown else { return }
+        voiceIsKnown = true
+        // Emptied first: the first of these calls stops the voice like any other, and a stop empties the list.
+        let requests = held
+        held.removeAll()
+        for request in requests { request() }
+    }
+
+    /// Keeps speech that was asked for before the voice is known. Like a sentence in the synthesizer's own queue
+    /// it waits until it is spoken, replaced or stopped. The gate hears nothing of it: nobody knows when it will
+    /// sound, so the music and the count notes play meanwhile.
+    private func keep(replacing: Bool, _ request: @escaping () -> Void) {
+        if replacing {
+            held.removeAll()
+            // As when `say` stops the synthesizer: a stop that an earlier interruption notice has put off is not
+            // meant for this request.
+            silenceGeneration += 1
+        }
+        held.append(request)
+    }
+
+    /// Asks the system for its list of voices, which can take many seconds: never call it on the main thread.
     private static func installedNorwegianVoice() -> AVSpeechSynthesisVoice? {
         let installed = AVSpeechSynthesisVoice.speechVoices()
         let candidates = installed.map { voice in
@@ -235,62 +391,272 @@ final class NorwegianVoice: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         return utterance
     }
 
-    func say(_ phrase: String, enabled: Bool, deferToVoiceOver: Bool = true) {
+    /// Speaks `phrase` in place of whatever is being said. `delay` holds the sentence back for that many
+    /// seconds, so that the notes of a step can sound before it.
+    func say(_ phrase: String, enabled: Bool, deferToVoiceOver: Bool = true, after delay: TimeInterval = 0) {
         guard enabled, !phrase.isEmpty else { return }
         if deferToVoiceOver, UIAccessibility.isVoiceOverRunning { return }
-        stop()
-        synthesizer.speak(makeUtterance(phrase))
+        guard !appIsInBackground else { return }
+        guard voiceIsKnown else {
+            keep(replacing: true) {
+                self.say(phrase, enabled: enabled, deferToVoiceOver: deferToVoiceOver, after: delay)
+            }
+            return
+        }
+        halt()
+        let utterance = makeUtterance(phrase)
+        if delay > 0 { utterance.preUtteranceDelay = delay }
+        speak(utterance)
+        endTurn()
     }
 
     /// Speaks after whatever is being said now instead of cutting it off: the completion
     /// sentence of a map node follows the last task's success sentence. Skipped like `say`.
     func sayAfterCurrent(_ phrase: String, enabled: Bool) {
-        guard enabled, !phrase.isEmpty, !UIAccessibility.isVoiceOverRunning else { return }
-        synthesizer.speak(makeUtterance(phrase))
+        guard enabled, !phrase.isEmpty, !UIAccessibility.isVoiceOverRunning, !appIsInBackground else { return }
+        guard voiceIsKnown else {
+            keep(replacing: false) { self.sayAfterCurrent(phrase, enabled: enabled) }
+            return
+        }
+        speak(makeUtterance(phrase))
+        endTurn()
     }
 
     /// Reads a menu aloud: `intro` first, then every choice. Skipped when speech is off or
-    /// VoiceOver is running (VoiceOver reads menus itself).
-    func narrate(intro: String?, items: [(id: String, phrase: String)], enabled: Bool) {
-        guard enabled, !items.isEmpty, !UIAccessibility.isVoiceOverRunning else { return }
-        stop()
+    /// VoiceOver is running (VoiceOver reads menus itself). `delay` holds back whatever is spoken
+    /// first: the intro, or the first choice when there is no intro.
+    func narrate(intro: String?, items: [(id: String, phrase: String)], enabled: Bool,
+                 after delay: TimeInterval = 0) {
+        guard enabled, !items.isEmpty, !UIAccessibility.isVoiceOverRunning, !appIsInBackground else { return }
+        guard voiceIsKnown else {
+            keep(replacing: true) { self.narrate(intro: intro, items: items, enabled: enabled, after: delay) }
+            return
+        }
+        halt()
+        var pendingDelay = max(0, delay)
         if let intro, !intro.isEmpty {
-            synthesizer.speak(makeUtterance(intro))
+            let utterance = makeUtterance(intro)
+            if pendingDelay > 0 { utterance.preUtteranceDelay = pendingDelay }
+            pendingDelay = 0
+            speak(utterance)
         }
         for item in items {
             let utterance = makeUtterance(item.phrase)
-            utterance.preUtteranceDelay = 0.2
-            narrationItems[ObjectIdentifier(utterance)] = item.id
-            synthesizer.speak(utterance)
+            utterance.preUtteranceDelay = max(0.2, pendingDelay)
+            pendingDelay = 0
+            speak(utterance, item: item.id)
         }
+        endTurn()
     }
 
     /// Stops everything, including a running narration.
     func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
+        halt()
+        endTurn()
+    }
+
+    // MARK: Speech gate
+
+    /// True when no speech is queued or running and the short hold after the last sentence is over.
+    var isIdle: Bool { gate.isIdle(at: Date().timeIntervalSinceReferenceDate) }
+
+    /// True while speech is queued or running, from just before it becomes audible: no count note starts now.
+    var voiceAudible: Bool { gate.voiceAudible(at: Date().timeIntervalSinceReferenceDate) }
+
+    /// True while the music stays far back: from shortly before speech becomes audible until shortly after it.
+    var bedDucked: Bool { gate.bedDucked(at: Date().timeIntervalSinceReferenceDate) }
+
+    /// Registers `handler` to hear of every change of the gate and returns the identifier that removes it
+    /// again. Call on the main thread; a handler looks at the three answers above and decides for itself.
+    /// It is called on the main thread, after every event of the gate and whenever one of the three answers
+    /// changes by the clock. A handler never speaks and never stops the voice: it is called from inside
+    /// `say`, `narrate` and `stop`.
+    @discardableResult
+    func addGateHandler(_ handler: @escaping () -> Void) -> Int {
+        lastGateHandlerID += 1
+        gateHandlers.append((id: lastGateHandlerID, handler: handler))
+        return lastGateHandlerID
+    }
+
+    func removeGateHandler(_ id: Int) {
+        gateHandlers.removeAll { $0.id == id }
+    }
+
+    // MARK: Driving the gate and the health
+
+    // Every way in (`say`, `sayAfterCurrent`, `narrate`, `stop`, what the synthesizer reports, the timer) is
+    // one turn: it changes the voice's own state first and ends with `endTurn()`, which calls the handlers.
+    // So no handler runs between a stop and the sentence that replaces what was stopped, or in the middle of
+    // a narration that is being queued.
+
+    /// The synthesizer is asked whether it still speaks this long after a sentence took the gate, and again
+    /// and again while it says so: an end that is never reported must not leave the music ducked.
+    private static let pollEvery = 8.0
+    /// And this long after every end that it does report.
+    private static let pollAfterEnd = 0.25
+    /// The timer wakes this long after its date, so that the date has passed when the handlers look.
+    private static let wakeMargin = 0.002
+    /// The synthesizer is stopped this long after an audio interruption began, not in the turn of its notice.
+    private static let silenceAfterInterruption = 0.25
+
+    private var clock: Double { Date().timeIntervalSinceReferenceDate }
+
+    /// Stops the synthesizer and forgets what was queued or kept, without calling a handler. The health hears of the
+    /// stop before the synthesizer does, so whatever the synthesizer answers finds nothing waiting and is not
+    /// taken for a failure. `sparingSynthesizer` forgets and frees the gate without a word to the synthesizer:
+    /// for the turn of an interruption notice, in which it must not be touched.
+    private func halt(sparingSynthesizer: Bool = false) {
+        tell(.stopAsked, sparingSynthesizer: sparingSynthesizer)
+        if !sparingSynthesizer { silenceSynthesizer() }
+        held.removeAll()
         narrationItems.removeAll()
         if narratedItem != nil { narratedItem = nil }
+        sendGate(.stop)
+    }
+
+    /// Stops the synthesizer at once. A stop that was put off after an interruption notice is then not wanted.
+    /// Before the voice is known the synthesizer holds nothing and is not touched.
+    private func silenceSynthesizer() {
+        silenceGeneration += 1
+        guard voiceIsKnown else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    /// Hands `utterance` to the synthesizer. The health hears of it first, under a serial number that is
+    /// never given twice. The gate hears of it only when it is the one utterance that waits and the voice is
+    /// well: an utterance that is queued behind another has its delay from the end of the one before it, not
+    /// from now, and the gate is held for it already. While the voice counts as failing a sentence is handed
+    /// over all the same, because a voice that has recovered must be heard, but it does not take the gate.
+    private func speak(_ utterance: AVSpeechUtterance, item: String? = nil) {
+        lastUtteranceID += 1
+        let id = lastUtteranceID
+        handed[ObjectIdentifier(utterance)] = (utterance, id)
+        tell(.handedOver(id: id, characters: utterance.speechString.count, delay: utterance.preUtteranceDelay))
+        // Noted after the health was told: a turn to failing in that call clears the old choices, not this one.
+        if let item { narrationItems[id] = item }
+        if !health.isFailing, health.outstanding == 1, let delay = health.headDelay {
+            sendGate(.request(delay: delay))
+        }
+        synthesizer.speak(utterance)
+    }
+
+    /// Reports one event to the health and acts in this turn if its judgement turns. Failing: the synthesizer
+    /// has given up or hangs, so it is stopped, nothing of it is waited for any longer and the gate is freed.
+    /// Well again: what is still queued behind the sentence that proved it is spoken by a voice that works,
+    /// and takes the gate like any speech.
+    private func tell(_ event: VoiceHealth.Event, sparingSynthesizer: Bool = false) {
+        let turn = health.handle(event, at: clock)
+        // The utterance objects are let go with their numbers, so only the few that the health waits for are kept.
+        handed = handed.filter { health.waits($0.value.id) }
+        switch turn {
+        case .steady:
+            break
+        case .failed:
+            if !sparingSynthesizer { silenceSynthesizer() }
+            narrationItems.removeAll()
+            if narratedItem != nil { narratedItem = nil }
+            sendGate(.stop)
+        case .recovered:
+            if let delay = health.headDelay { sendGate(.request(delay: delay)) }
+        }
+    }
+
+    /// Reports one event to the gate. The handlers hear of it at the end of the turn.
+    private func sendGate(_ event: SpeechGate.Event) {
+        let now = clock
+        gate.handle(event, at: now)
+        if case .request = event { pollDue = now + Self.pollEvery }
+        if gate.startsAt == nil { pollDue = nil }
+        handlersDue = true
+    }
+
+    /// Ends a turn: the handlers are called once if the gate was told anything in this turn or one of its
+    /// deadlines has come (among them the end of the hold, when the voice is idle again and whatever waited
+    /// for it starts), and the timer is armed for whatever comes due next. The handlers are called from a
+    /// copy of their list, because a count-along that waited for the voice removes its own handler from
+    /// inside the call.
+    private func endTurn() {
+        let now = clock
+        if let due = deadlineDue, now >= due { handlersDue = true }
+        if handlersDue {
+            handlersDue = false
+            let handlers = gateHandlers
+            for entry in handlers { entry.handler() }
+        }
+        // Counted from before the handlers ran, so that a deadline which came while they looked is the next one.
+        deadlineDue = gate.nextDeadline(after: now)
+        armGateWork()
+    }
+
+    /// One timer for the three things that come due by the clock: the question to the synthesizer, the gate's
+    /// next deadline and the end of the budget of the sentence that the health waits for. A date that has
+    /// passed already is waited for no longer than the margin, so arming the timer again never loses one.
+    private func armGateWork() {
+        gateWork?.cancel()
+        gateWork = nil
+        guard let due = [pollDue, deadlineDue, health.nextLook].compactMap({ $0 }).min() else { return }
+        let work = DispatchWorkItem { [weak self] in self?.gateWorkFired() }
+        gateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, due - clock) + Self.wakeMargin, execute: work)
+    }
+
+    /// The timer's turn: a look at the clock for the health, the question to the synthesizer if it is due,
+    /// and, at the end of the turn, the handlers if one of the gate's deadlines has come.
+    private func gateWorkFired() {
+        gateWork = nil
+        tell(.look)
+        let now = clock
+        if let due = pollDue, now >= due {
+            // The synthesizer does not claim to speak in the pause between two queued sentences, or before a
+            // sentence that is held back: while the health waits for an utterance, the voice is not done, and
+            // the synthesizer is not even asked. Its answer waits for the speech framework's own threads, and
+            // if those have locked each other the main thread would wait with them for good: so it is asked
+            // only when nothing waits, which is a moment after it reported an end by itself.
+            let speaking = health.outstanding > 0 || synthesizer.isSpeaking
+            gate.handle(.poll(isSpeaking: speaking), at: now)
+            // Still speaking: asked again later. Silent, but so soon after the start that the gate does not
+            // believe it yet: asked again when that settle time is over, not eight seconds later.
+            pollDue = gate.startsAt.map { speaking ? now + Self.pollEvery : max(now, $0 + SpeechGate.settle) }
+            handlersDue = true
+        }
+        endTurn()
     }
 
     // MARK: AVSpeechSynthesizerDelegate
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        let item = narrationItems[ObjectIdentifier(utterance)]
-        DispatchQueue.main.async { self.narratedItem = item }
+        DispatchQueue.main.async {
+            // Only for an utterance that still waits: the late start of one that was stopped lights no card.
+            guard let id = self.handed[ObjectIdentifier(utterance)]?.id else { return }
+            // The health hears of the start first. A start proves nothing about the voice by itself (a
+            // synthesizer that cannot speak reports one too), but a sentence that never starts is a sign.
+            self.tell(.started(id: id))
+            self.narratedItem = self.narrationItems[id]
+            self.endTurn()
+        }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        narrationEnded(utterance)
+        narrationEnded(utterance, finished: true)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        narrationEnded(utterance)
+        narrationEnded(utterance, finished: false)
     }
 
-    private func narrationEnded(_ utterance: AVSpeechUtterance) {
+    private func narrationEnded(_ utterance: AVSpeechUtterance, finished: Bool) {
         DispatchQueue.main.async {
-            self.narrationItems[ObjectIdentifier(utterance)] = nil
             if self.narratedItem != nil { self.narratedItem = nil }
+            // An utterance that is no longer kept was stopped or settled: the health has forgotten it as well,
+            // and what the synthesizer reports of it says nothing about the voice.
+            if let id = self.handed[ObjectIdentifier(utterance)]?.id {
+                self.narrationItems[id] = nil
+                self.tell(finished ? .finished(id: id) : .cancelled(id: id))
+            }
+            if self.gate.startsAt != nil {
+                self.pollDue = min(self.pollDue ?? .infinity, self.clock + Self.pollAfterEnd)
+            }
+            self.endTurn()
         }
     }
 }
@@ -309,9 +675,10 @@ enum TouchFeedback {
     }
 }
 
-/// Plays the quiet sound cues of `SoundRecipes` (version 12): a paper slide for a choice, a tick
-/// for a change, a soft knock for a refused move, a chime for a solved task and a faint applause
-/// for a finished task on Talløyene. iPads have no haptic engine, so these sounds are what makes
+/// Plays the quiet sound cues of `SoundRecipes` (version 12; six of them since version 14): a paper
+/// slide for a choice, a tick for a change that sounds no count notes, a soft knock for a refused
+/// move, a chime for a solved task, a faint applause for a finished task on Talløyene and one bell
+/// note for every star earned. iPads have no haptic engine, so these sounds are what makes
 /// a tap feel answered there. They follow the switch of the automatic speech (the sound button
 /// and «Les opp på norsk», key `speakNorwegian`): with sound off nothing plays.
 ///
@@ -320,6 +687,11 @@ enum TouchFeedback {
 /// thread at launch; the engine starts with the first cue and pauses after six quiet seconds
 /// and in the background, and it is rebuilt if the iPad's media services restart. Call `play` on
 /// the main thread.
+///
+/// Since version 14 the garden's music and count notes (`GardenMusic`) play on the same engine, on
+/// players of their own, and start it themselves when it rests. The cue player tells the music when
+/// the engine is built, used or about to pause, and asks it before the idle pause, which waits while
+/// music sounds. The four cue voices and their path are as before.
 final class SoundCuePlayer: NSObject, @unchecked Sendable {
     static let shared = SoundCuePlayer()
 
@@ -360,19 +732,26 @@ final class SoundCuePlayer: NSObject, @unchecked Sendable {
             let result = rendered
             DispatchQueue.main.async { self.install(result) }
         }
+        // The garden's music shares this engine and this launch: it registers its observers and its
+        // handler on the voice's gate now, and renders the count notes off the main thread.
+        GardenMusic.shared.start()
     }
 
     /// Plays `cue`, unless sound is off or the same cue sounded a moment ago. Pass `enabled`
     /// when the caller already holds the sound setting; otherwise the stored setting is read.
     func play(_ cue: SoundCue, enabled: Bool? = nil) {
         let soundOn = enabled ?? Self.isSoundOn()
+        // A required-reason API (system boot time), declared in PrivacyInfo.xcprivacy with reason
+        // 35F9.1: it only measures the time between two cues inside the app.
         let now = ProcessInfo.processInfo.systemUptime
         guard let variants = buffers[cue], !variants.isEmpty, !players.isEmpty,
               gate.allows(cue, soundOn: soundOn, at: now) else { return }
         if !engine.isRunning {
             do { try engine.start() } catch { return }
         }
-        // A random variant, never the same one twice in a row, so a series does not form a tune.
+        // A random variant, never the same one twice in a row. The tick's variants are tones of the garden's
+        // scale, and a tick stands for a change that is not a quantity: in random order a series of ticks
+        // forms no tune and cannot be taken for a count, which runs up the scale.
         var variant = Int.random(in: 0..<variants.count)
         if variants.count > 1, variant == lastVariant[cue] { variant = (variant + 1) % variants.count }
         lastVariant[cue] = variant
@@ -385,6 +764,8 @@ final class SoundCuePlayer: NSObject, @unchecked Sendable {
         player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
         if !player.isPlaying { player.play() }
         schedulePause()
+        // A cue is a sign that the child is here, and the engine runs again: music that rested comes back.
+        GardenMusic.shared.noteActivity()
     }
 
     /// Silences a cue that is still sounding (the chime or the applause) when sound is turned off.
@@ -406,6 +787,8 @@ final class SoundCuePlayer: NSObject, @unchecked Sendable {
             buffers[cue] = variants.compactMap { Self.buffer(from: $0, format: format) }
         }
         attachPlayers()
+        // The music hangs its own players on the engine before it is prepared.
+        GardenMusic.shared.attach(to: engine)
         // Allocate the render resources now, so the first cue only has to start the hardware.
         engine.prepare()
     }
@@ -433,15 +816,23 @@ final class SoundCuePlayer: NSObject, @unchecked Sendable {
     }
 
     /// Pauses the engine after six quiet seconds, so no audio hardware stays busy while the child
-    /// thinks; the next cue starts it again.
-    private func schedulePause() {
+    /// thinks; the next sound starts it again. While the garden's music holds the engine awake (its bed
+    /// is audible, or a count note or a guide's phrase sounds) the pause is put off by six seconds more.
+    /// The music calls this too, whenever it has started the engine or a sound of its own, so a pause is
+    /// armed for as long as the engine runs.
+    func schedulePause() {
         idlePause?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.pauseEngine() }
+        let work = DispatchWorkItem { [weak self] in
+            if GardenMusic.shared.holdsEngineAwake { self?.schedulePause() } else { self?.pauseEngine() }
+        }
         idlePause = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
 
     @objc private func pauseEngine() {
+        // The music hears of it first, on both ways here (the idle pause and the move to the background): it
+        // silences its bus and stops its own players, and it knows by this call that the app paused the engine.
+        GardenMusic.shared.engineWillPause()
         idlePause?.cancel()
         idlePause = nil
         // A cue cut off by the background must not resume when the next cue starts the engine.
@@ -461,6 +852,8 @@ final class SoundCuePlayer: NSObject, @unchecked Sendable {
             self.players = []
             self.busyUntil = []
             if !self.buffers.isEmpty { self.attachPlayers() }
+            // New nodes on the new engine, also when no cue has been rendered yet. Nothing restarts by itself.
+            GardenMusic.shared.attach(to: self.engine)
         }
     }
 }
@@ -476,18 +869,43 @@ enum VoiceOverAnnouncer {
     }
 }
 
-/// Shared reaction to an answer outcome: haptics, a sound cue, VoiceOver announcement and optional
-/// speech. The cue and the speech follow the same sound setting (`voiceEnabled`).
+/// Shared reaction to an answer outcome: haptics, the notes of the step or a sound cue, VoiceOver
+/// announcement and optional speech. The sounds and the speech follow the same sound setting (`voiceEnabled`).
 /// Views still own the solved counter, so incrementing it stays visible at the call site.
+///
+/// Since version 14 this is also the one funnel to the window's stage: every outcome that is not ignored
+/// ends a running count-along and is reported for the music's phase, and a solved task starts its
+/// celebration there. The stage reads the stored solved total and the map task's run, so a view stores the
+/// new total and reports the outcome to its challenge host before it calls `react`. `tones` are the notes
+/// of a valid step, or of the solution when the task is solved.
 enum GameFeedback {
-    static func react(to outcome: AnswerOutcome, feedback: String?, voiceEnabled: Bool) {
+    static func react(to outcome: AnswerOutcome, feedback: String?, voiceEnabled: Bool,
+                      tones: TonePlan? = nil, stage: GardenStage? = nil) {
+        guard outcome != .ignored else { return }
+        stage?.counter.cancel()                 // a count-along never goes on counting a quantity that has just changed
+        stage?.noteOutcome(outcome)             // the music's phase: only .progress and .solved move it
+        var speechDelay = 0.0
         switch outcome {
         case .solved:
             TouchFeedback.success()
             SoundCuePlayer.shared.play(.chime, enabled: voiceEnabled)
+            stage?.solved(tones: tones, soundOn: voiceEnabled)
         case .progress:
             TouchFeedback.light()
-            SoundCuePlayer.shared.play(.tick, enabled: voiceEnabled)
+            var result = ToneResult.unavailable
+            if let tones, voiceEnabled, feedback == nil || GardenMusic.strumBeforeSpeech {
+                // What `say` would do a moment later, so that the notes do not meet a voice that is still
+                // audible. Not while VoiceOver runs: `say` then returns before its own stop, and a reading
+                // that was asked for with a read-aloud button must not be cut by the next valid step.
+                if feedback != nil, !UIAccessibility.isVoiceOverRunning { NorwegianVoice.shared.stop() }
+                result = GardenMusic.shared.play(tones, automatic: true)
+                if case .played = result, feedback != nil {
+                    speechDelay = min(Juice.speechGapCap, tones.span + 0.25)
+                }
+            }
+            if result == .unavailable {
+                SoundCuePlayer.shared.play(.tick, enabled: voiceEnabled)
+            }
         case .rejected, .incorrect:
             TouchFeedback.gentleWarning()
             SoundCuePlayer.shared.play(.knock, enabled: voiceEnabled)
@@ -496,6 +914,15 @@ enum GameFeedback {
         }
         guard let feedback else { return }
         VoiceOverAnnouncer.announce(feedback)
-        NorwegianVoice.shared.say(feedback, enabled: voiceEnabled)
+        NorwegianVoice.shared.say(feedback, enabled: voiceEnabled, after: speechDelay)
+    }
+
+    /// A step without a sentence (slider, steppers): the note, or the tick of version 13 when no note can sound.
+    /// A thinned note (the slider's gate) is neither: nothing sounds and nothing is substituted.
+    static func step(_ tones: TonePlan?, voiceEnabled: Bool, stage: GardenStage? = nil) {
+        stage?.counter.cancel()
+        stage?.noteOutcome(.progress)
+        if let tones, voiceEnabled, GardenMusic.shared.play(tones, automatic: true) != .unavailable { return }
+        SoundCuePlayer.shared.play(.tick, enabled: voiceEnabled)
     }
 }

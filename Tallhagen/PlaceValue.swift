@@ -23,13 +23,27 @@ enum PlaceBlockStyle {
     /// A ten-frame of loose ones: two columns of five unit squares.
     static let frameWidth: CGFloat = unit * 2 + gap
     static let frameHeight: CGFloat = unit * 5 + gap * 4
+    /// Gap between two ten-frames of ones.
+    static let frameGap: CGFloat = 8
+
+    /// Where one of `count` loose ones stands, from the bottom leading corner of the first ten-frame: each
+    /// frame has two columns of five, and a column's blocks rest on its bottom.
+    static func offset(ofOne index: Int, of count: Int) -> CGSize {
+        let frame = index / 10
+        let half = index % 10 / 5
+        let inHalf = min(5, count - frame * 10 - half * 5)
+        return CGSize(
+            width: CGFloat(frame) * (frameWidth + frameGap) + CGFloat(half) * (unit + gap),
+            height: -CGFloat(inHalf - 1 - index % 5) * (unit + gap)
+        )
+    }
 
     /// Width a place's blocks can ever need, so a column never changes width during a task and
     /// the layout never switches under the child's finger: nine blocks, or two ten-frames of
     /// ones when a take-away task has broken a ten.
     static func columnWidth(for unit: PlaceValueUnit, task: PlaceValueTask) -> CGFloat {
         switch unit {
-        case .ones: return task == .takeAway ? frameWidth * 2 + 8 : frameWidth
+        case .ones: return task == .takeAway ? frameWidth * 2 + frameGap : frameWidth
         case .tens: return Self.unit * 9 + 5 * 8
         case .hundreds, .thousands: return size(of: unit).width + fan * 8
         }
@@ -247,7 +261,106 @@ private struct NumeralChoiceCard: View {
                 .strokeBorder(tint.opacity(0.35), lineWidth: 1.5)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Tallet \(number)")
+        // Verbatim, as the number is drawn: a localized text would group the thousands as the iPad's region does,
+        // and the comma or point of another region means something else in Norwegian.
+        .accessibilityLabel(Text(verbatim: "Tallet \(number)"))
+    }
+}
+
+/// A block while its column is counted: the blocks of the step swell a little, a loose one more than the others,
+/// because a few hundredths of so small a square cannot be seen. The blocks that are still to be counted wait in
+/// a lighter tone, so that the count can also be followed without sound; when calm this is all that is seen,
+/// and nothing swells. Tiles and cubes lie on each other, so a waiting one has white paper under it: paler, but
+/// not see-through, or the middle of a fan would stay dark and its edges could not be told apart.
+/// Only a count is shown, not the flourish of the solve: there the whole column hops.
+private struct SteppedBlock: ViewModifier {
+    let unit: PlaceValueUnit
+    let index: Int
+    let lighting: BeadLighting?
+    let calm: Bool
+
+    func body(content: Content) -> some View {
+        let count = lighting.flatMap { $0.dims ? $0 : nil }
+        let isStepped = count?.pulse.contains(index) ?? false
+        let isWaiting = count.map { index >= $0.lit } ?? false
+        content
+            .opacity(isWaiting ? (calm ? 0.45 : 0.35) : 1)
+            .background {
+                if count != nil, unit == .hundreds || unit == .thousands {
+                    // There at once, while the block above it still fades to its lighter tone.
+                    FannedBlockShape(unit: unit)
+                        .fill(.white)
+                        .opacity(isWaiting ? 1 : 0)
+                        .transition(.identity)
+                }
+            }
+            .scaleEffect(isStepped && !calm ? (unit == .ones ? 1.25 : 1.06) : 1)
+            // Without a lighting there is no animation: a cancelled count is cleared in one screen update.
+            .animation(lighting == nil ? nil : (calm ? .easeOut(duration: 0.2) : Feel.countPulse(calm)), value: lighting?.beat)
+    }
+}
+
+/// The whole outline of a tile or a cube, with the corners of its drawing.
+private struct FannedBlockShape: Shape {
+    let unit: PlaceValueUnit
+
+    func path(in rect: CGRect) -> Path {
+        guard unit == .thousands else { return Path(roundedRect: rect, cornerRadius: 4) }
+        let side = PlaceBlockStyle.tileSide
+        let depth = PlaceBlockStyle.cubeDepth
+        var path = Path(roundedRect: CGRect(x: 0, y: depth, width: side, height: side), cornerRadius: 3)
+        // Top and side face.
+        path.addLines([
+            CGPoint(x: 0, y: depth), CGPoint(x: depth, y: 0), CGPoint(x: side + depth, y: 0),
+            CGPoint(x: side + depth, y: side), CGPoint(x: side, y: side + depth), CGPoint(x: side, y: depth)
+        ])
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Lets a column's digit pop once when the count of its blocks ends. The digit is a part of the answer, so it
+/// follows the count only while the task is solved.
+private struct CountedDigitPop: ViewModifier {
+    let track: String
+    let isSolved: Bool
+
+    @Environment(\.gardenStage) private var stage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if let stage, !(reduceMotion || GardenStage.isFrozen) {
+            Follower(counter: stage.counter, track: track, isSolved: isSolved, content: content)
+        } else {
+            content
+        }
+    }
+
+    /// The part that watches the count-along, so that a step draws the digit again and nothing around it.
+    private struct Follower<Digit: View>: View {
+        @ObservedObject var counter: CountAlong
+        let track: String
+        let isSolved: Bool
+        let content: Digit
+        @State private var plays = 0
+
+        var body: some View {
+            content
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: plays) { digit, scale in
+                    // A new puzzle takes the digit back at once.
+                    digit.scaleEffect(isSolved ? scale : 1)
+                } keyframes: { _ in
+                    // Up, back on the spring of `Feel.pop`, and a last straight line that ends exactly at rest.
+                    KeyframeTrack {
+                        CubicKeyframe(1.15, duration: 0.07)
+                        SpringKeyframe(1, duration: 0.26, spring: Spring(response: FeelSpring.pop.response, dampingRatio: FeelSpring.pop.damping))
+                        LinearKeyframe(1, duration: 0.02)
+                    }
+                }
+                .onChange(of: counter.pops[track] ?? 0) {
+                    if isSolved { plays += 1 }
+                }
+        }
     }
 }
 
@@ -259,6 +372,7 @@ struct PlaceValueView: View {
     @AppStorage(StorageKey.speakNorwegian) private var voice = true
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.challengeHost) private var challenge
+    @Environment(\.gardenStage) private var stage
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -267,6 +381,18 @@ struct PlaceValueView: View {
     /// they become one; nil otherwise.
     @State private var beforeCarry: PlaceValueBlocks?
     @State private var isDropTargeted = false
+    /// Rises with every carry that is previewed: the outline round the ten blocks draws itself once for each.
+    @State private var carryToken = 0
+    /// The block that the last placing step brought, until a block is taken away or broken, or a new puzzle comes.
+    @State private var landed: LandedBlock?
+    /// Rises with every block that lands.
+    @State private var landToken = 0
+
+    /// A block by its place and its position in that place's pile.
+    private struct LandedBlock: Equatable {
+        let unit: PlaceValueUnit
+        let index: Int
+    }
 
     init(task: PlaceValueTask, level: PlaceValueLevel) {
         self.task = task
@@ -276,10 +402,22 @@ struct PlaceValueView: View {
 
     private var tint: Color { GardenStyle.soil }
     private var shownBlocks: PlaceValueBlocks { beforeCarry ?? session.blocks }
+    private var calm: Bool { reduceMotion || GardenStage.isFrozen }
 
     /// Columns on the workspace: the level's places, highest first.
     private var columns: [PlaceValueUnit] {
         level.units.reversed()
+    }
+
+    /// The count of the solution, from the highest place down. Nil while the task is open: the number of blocks
+    /// is then what the child is working out.
+    private var solvedPlan: TonePlan? {
+        session.isSolved ? SessionTones.place(before: session, after: session, outcome: .solved) : nil
+    }
+
+    /// The name under which a place's blocks are counted.
+    private func track(_ unit: PlaceValueUnit) -> String {
+        "place.column.\(unit.rawValue)"
     }
 
     var body: some View {
@@ -295,17 +433,38 @@ struct PlaceValueView: View {
 
             if session.task == .show {
                 ViewThatFits(in: .horizontal) {
+                    // One flat list of arrangements: iPadOS 17.0 never lets go of what a ViewThatFits inside
+                    // another one builds at every layout pass.
                     HStack(alignment: .top, spacing: 20) {
-                        tray
-                        workspace
+                        tray(stacked: false)
+                        workspace { columnsRow }
                     }
                     VStack(spacing: 18) {
-                        tray
-                        workspace
+                        tray(stacked: false)
+                        workspace { columnsRow }
+                    }
+                    VStack(spacing: 18) {
+                        tray(stacked: false)
+                        workspace { scrollingColumns }
+                    }
+                    VStack(spacing: 18) {
+                        tray(stacked: true)
+                        workspace { columnsRow }
+                    }
+                    VStack(spacing: 18) {
+                        tray(stacked: true)
+                        workspace { scrollingColumns }
                     }
                 }
             } else {
-                workspace
+                workspace {
+                    ViewThatFits(in: .horizontal) {
+                        columnsRow
+                        // Four places are a little too wide for an iPad mini in portrait.
+                        columnsRow(tight: true)
+                        scrollingColumns
+                    }
+                }
             }
 
             if session.task == .read {
@@ -319,7 +478,7 @@ struct PlaceValueView: View {
                         }
                         .buttonStyle(BouncyButtonStyle())
                         .disabled(session.isSolved)
-                        .accessibilityHint(tried ? "Du har prøvd dette tallet" : "Trykk for å svare \(choice)")
+                        .accessibilityHint(Text(verbatim: tried ? "Du har prøvd dette tallet" : "Trykk for å svare \(choice)"))
                         .accessibilityIdentifier("place.choice.\(choice)")
                     }
                 }
@@ -389,6 +548,7 @@ struct PlaceValueView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityLabel(session.prompt)
                         .accessibilityIdentifier("place.target")
+                        .countAction(track(level.units.last ?? .ones), plan: { solvedPlan })
                 case .takeAway:
                     Text("Ta bort")
                         .font(.garden(.title3, weight: .semibold))
@@ -422,15 +582,16 @@ struct PlaceValueView: View {
 
     // MARK: Tray and workspace
 
-    private var tray: some View {
+    private func tray(stacked: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Brikker")
                 .font(.garden(.subheadline, weight: .bold))
                 .foregroundStyle(GardenStyle.muted)
                 .accessibilityAddTraits(.isHeader)
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 10) { bins }
+            if stacked {
                 VStack(spacing: 10) { bins }
+            } else {
+                HStack(alignment: .top, spacing: 10) { bins }
             }
         }
     }
@@ -450,28 +611,38 @@ struct PlaceValueView: View {
     }
 
     private var columnsRow: some View {
-        HStack(alignment: .bottom, spacing: 14) {
-            ForEach(columns, id: \.self) { unit in
-                column(unit)
-            }
-        }
-        .padding(16)
+        columnsRow(tight: false)
     }
 
-    private var workspace: some View {
-        VStack(spacing: 10) {
-            // The columns keep their widths for the whole task; only a window narrower than
-            // nine cubes and their neighbours (Split View) makes the row scroll sideways.
-            ViewThatFits(in: .horizontal) {
-                columnsRow
-                ScrollView(.horizontal) { columnsRow }
+    /// The columns side by side. The tight row has the same blocks with less air between and around them: with it
+    /// four places stand whole in the 692 pt that the smallest iPad has in portrait, also at the largest text.
+    private func columnsRow(tight: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: tight ? 6 : 14) {
+            ForEach(columns, id: \.self) { unit in
+                column(unit, margin: tight ? 5 : 8)
+                    .solvedHop(order: columns.firstIndex(of: unit) ?? 0, lift: 6, gap: 0.15)
             }
+        }
+        .padding(tight ? 8 : 16)
+    }
+
+    /// The columns keep their widths for the whole task; only a window narrower than nine blocks of each place
+    /// side by side (Split View) makes the row scroll sideways. The ideal width of nought lets a `ViewThatFits`
+    /// choose the scrolling row for the width of what stands above it.
+    private var scrollingColumns: some View {
+        ScrollView(.horizontal) { columnsRow }.frame(idealWidth: 0)
+    }
+
+    private func workspace<Columns: View>(@ViewBuilder columns: () -> Columns) -> some View {
+        VStack(spacing: 10) {
+            columns()
             .frame(maxWidth: .infinity, minHeight: PlaceBlockStyle.rodLength + 90)
             .background(.white, in: RoundedRectangle(cornerRadius: 24))
             .overlay {
                 RoundedRectangle(cornerRadius: 24)
                     .strokeBorder(isDropTargeted ? tint : GardenStyle.lightLine, style: StrokeStyle(lineWidth: isDropTargeted ? 3 : 1.2, dash: isDropTargeted ? [10, 6] : []))
             }
+            .solvedGlow(tint: tint, cornerRadius: 24)
             .dropDestination(for: String.self) { items, _ in
                 guard let item = items.first, item.hasPrefix("place."),
                       let raw = Int(item.dropFirst("place.".count)), let unit = PlaceValueUnit(rawValue: raw)
@@ -488,15 +659,19 @@ struct PlaceValueView: View {
                     .foregroundStyle(GardenStyle.ink)
                     .contentTransition(.numericText())
                     .accessibilityIdentifier("place.number")
+                    .countAction(track(level.units.last ?? .ones), plan: { solvedPlan })
             }
         }
     }
 
     /// One place on the workspace: its name and digit above the stacked blocks. In show and
     /// take-away tasks the whole column is a button: it takes one block away (ones, or any
-    /// place while showing) or breaks a block into ten smaller ones (take away).
-    private func column(_ unit: PlaceValueUnit) -> some View {
+    /// place while showing) or breaks a block into ten smaller ones (take away). `margin` is the air on either
+    /// side of the widest pile the place can hold.
+    private func column(_ unit: PlaceValueUnit, margin: CGFloat) -> some View {
         let count = shownBlocks[unit]
+        // Only the place that is about to carry ever holds ten blocks in the preview.
+        let isBundling = (beforeCarry?[unit] ?? 0) >= PlaceValueUnit.regroupCount
         let content = VStack(spacing: 8) {
             // In a reading task the digits above the columns would spell the answer, so the
             // child counts the blocks; VoiceOver still hears the count in the column label.
@@ -506,14 +681,28 @@ struct PlaceValueView: View {
                     .monospacedDigit()
                     .foregroundStyle(count > 0 ? PlaceBlockStyle.colour(for: unit) : GardenStyle.muted)
                     .contentTransition(.numericText())
+                    // Not before a digit that the solving step changes has turned into its new value, which in a
+                    // carry it does when the preview ends.
+                    .solvedPop(order: beforeCarry == nil ? 1 : 2)
+                    .modifier(CountedDigitPop(track: track(unit), isSolved: session.isSolved))
             }
             Text(unit.title)
                 .font(.garden(.caption, weight: .bold))
                 .foregroundStyle(GardenStyle.muted)
-            blocks(unit, count: count)
-                .frame(maxWidth: .infinity, minHeight: PlaceBlockStyle.rodLength + 10, alignment: .bottom)
+            CountedFrame(track(unit), plan: { solvedPlan }) { lighting in
+                blocks(unit, count: count, lighting: lighting)
+            }
+            .overlay {
+                if isBundling {
+                    // A little air round the blocks, and gone with the preview, not a frame later.
+                    BundleOutline(trigger: carryToken, tint: PlaceBlockStyle.colour(for: unit))
+                        .padding(-5)
+                        .transition(.identity)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: PlaceBlockStyle.rodLength + 10, alignment: .bottom)
         }
-        .frame(minWidth: PlaceBlockStyle.columnWidth(for: unit, task: session.task) + 16, maxWidth: .infinity)
+        .frame(minWidth: PlaceBlockStyle.columnWidth(for: unit, task: session.task) + 2 * margin, maxWidth: .infinity)
         .padding(.vertical, 8)
         .background(PlaceBlockStyle.colour(for: unit).opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
 
@@ -552,41 +741,45 @@ struct PlaceValueView: View {
     /// The blocks of one place, stacked so that even nine fit: rods side by side, loose ones in
     /// ten-frames (two columns of five, filled from the bottom, at the same size as a rod's unit
     /// cells, so ten ones are exactly as big as the rod they become), tiles and cubes fanned.
+    /// Every block is a direct child of its pile, also a one in the second ten-frame, so that each
+    /// of the ten blocks of a broken one has a transition of its own.
     @ViewBuilder
-    private func blocks(_ unit: PlaceValueUnit, count: Int) -> some View {
+    private func blocks(_ unit: PlaceValueUnit, count: Int, lighting: BeadLighting?) -> some View {
         switch unit {
         case .ones:
             let frames = max(1, (count + 9) / 10)
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(0..<frames, id: \.self) { frame in
-                    let inFrame = min(10, count - frame * 10)
-                    HStack(alignment: .bottom, spacing: PlaceBlockStyle.gap) {
-                        ForEach(0..<2, id: \.self) { half in
-                            VStack(spacing: PlaceBlockStyle.gap) {
-                                ForEach(0..<max(0, min(5, inFrame - half * 5)), id: \.self) { _ in
-                                    PlaceBlockView(unit: .ones)
-                                        .transition(blockTransition(unit))
-                                }
-                            }
-                            .frame(width: PlaceBlockStyle.unit, height: PlaceBlockStyle.frameHeight, alignment: .bottom)
-                        }
-                    }
+            ZStack(alignment: .bottomLeading) {
+                ForEach(0..<count, id: \.self) { index in
+                    let offset = PlaceBlockStyle.offset(ofOne: index, of: count)
+                    let side = PlaceBlockStyle.unit
+                    block(unit, index: index, lighting: lighting)
+                        .offset(offset)
+                        // The block grows from its own bottom edge, wherever in the pile it stands.
+                        .transition(blockTransition(
+                            anchor: UnitPoint(x: 0.5 + offset.width / side, y: 1 + offset.height / side),
+                            order: unfoldOrder(unit, index: index, count: count)
+                        ))
                 }
             }
+            .frame(
+                width: CGFloat(frames) * PlaceBlockStyle.frameWidth + CGFloat(frames - 1) * PlaceBlockStyle.frameGap,
+                height: PlaceBlockStyle.frameHeight,
+                alignment: .bottomLeading
+            )
         case .tens:
             HStack(alignment: .bottom, spacing: 5) {
-                ForEach(0..<count, id: \.self) { _ in
-                    PlaceBlockView(unit: .tens)
-                        .transition(blockTransition(unit))
+                ForEach(0..<count, id: \.self) { index in
+                    block(unit, index: index, lighting: lighting)
+                        .transition(blockTransition(order: unfoldOrder(unit, index: index, count: count)))
                 }
             }
         case .hundreds, .thousands:
             let fan = PlaceBlockStyle.fan
             ZStack(alignment: .bottomLeading) {
                 ForEach(0..<count, id: \.self) { index in
-                    PlaceBlockView(unit: unit)
+                    block(unit, index: index, lighting: lighting)
                         .offset(x: CGFloat(index) * fan, y: -CGFloat(index) * fan)
-                        .transition(blockTransition(unit))
+                        .transition(blockTransition(order: unfoldOrder(unit, index: index, count: count)))
                 }
             }
             .frame(
@@ -597,13 +790,32 @@ struct PlaceValueView: View {
         }
     }
 
+    /// One block of a pile, with the swell of its count and, for the block that has just arrived, its landing.
+    private func block(_ unit: PlaceValueUnit, index: Int, lighting: BeadLighting?) -> some View {
+        PlaceBlockView(unit: unit)
+            .modifier(SteppedBlock(unit: unit, index: index, lighting: lighting, calm: calm))
+            .landing(trigger: landed == LandedBlock(unit: unit, index: index) ? landToken : 0, momentum: false)
+    }
+
+    /// The turn of a block among the ten that a broken block has just become; nil for every other block.
+    private func unfoldOrder(_ unit: PlaceValueUnit, index: Int, count: Int) -> Int? {
+        guard session.lastBorrow?.previous == unit else { return nil }
+        let order = index - (count - PlaceValueUnit.regroupCount)
+        return order >= 0 ? order : nil
+    }
+
     /// Blocks scale in where they arrive (from the tray, from a carry, from a broken block) and
     /// slide off towards the next place up when they leave (a carry, or a block taken away).
+    /// The ten blocks of a broken one come 0.03 s apart, as their notes do.
     /// Plain under Reduce Motion.
-    private func blockTransition(_ unit: PlaceValueUnit) -> AnyTransition {
+    private func blockTransition(anchor: UnitPoint = .bottom, order: Int?) -> AnyTransition {
         if reduceMotion { return .identity }
+        var insertion = AnyTransition.scale(scale: 0.4, anchor: anchor).combined(with: .opacity)
+        if let order, !calm {
+            insertion = insertion.animation(Motion.spring(reduceMotion)?.delay(0.03 * Double(order)))
+        }
         return .asymmetric(
-            insertion: .scale(scale: 0.4, anchor: .bottom).combined(with: .opacity),
+            insertion: insertion,
             removal: .offset(x: -36, y: -10).combined(with: .opacity)
         )
     }
@@ -627,44 +839,73 @@ struct PlaceValueView: View {
     @discardableResult
     private func add(_ unit: PlaceValueUnit) -> AnswerOutcome {
         guard beforeCarry == nil else { return .ignored }
-        let before = session.blocks
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
-            session.add(unit)
+            let outcome = session.add(unit)
+            if outcome == .progress || outcome == .solved {
+                // A block that sets off a carry becomes a part of the next one, which lands when the preview ends.
+                if session.lastCarries.isEmpty {
+                    land(unit)
+                } else {
+                    landed = nil
+                    if !reduceMotion {
+                        // Show the ten blocks for a moment, then let them become one. The preview begins in the
+                        // same animated change as the move, so the nine that lie there do not jump.
+                        var preview = before.blocks
+                        preview[unit] += 1
+                        beforeCarry = preview
+                        carryToken += 1
+                    }
+                }
+            }
+            return outcome
         }
-        if outcome != .rejected, outcome != .ignored, !session.lastCarries.isEmpty, !reduceMotion {
-            // Show the ten blocks for a moment, then let them become one.
-            var preview = before
-            preview[unit] += 1
-            beforeCarry = preview
+        if beforeCarry != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.75)) {
+                    // The one new block of the highest carry lands. Not when a new puzzle has ended the preview.
+                    if beforeCarry != nil, let arrived = session.lastCarries.keys.max()?.next { land(arrived) }
                     beforeCarry = nil
                 }
             }
         }
-        respond(to: outcome)
+        respond(to: outcome, before: before)
         return outcome
+    }
+
+    /// Marks the newest block of `unit` as the one that has just landed. Called in the step that brings the block.
+    private func land(_ unit: PlaceValueUnit) {
+        landToken += 1
+        landed = LandedBlock(unit: unit, index: session.blocks[unit] - 1)
     }
 
     private func tapColumn(_ unit: PlaceValueUnit) {
         guard beforeCarry == nil else { return }
+        let before = session
         let outcome: AnswerOutcome
         if session.task == .takeAway, unit != .ones {
             outcome = withAnimation(Motion.spring(reduceMotion)) { session.borrow(unit) }
         } else {
             outcome = withAnimation(Motion.spring(reduceMotion)) { session.removeOne(unit) }
         }
-        respond(to: outcome)
+        if outcome == .progress || outcome == .solved { landed = nil }
+        respond(to: outcome, before: before)
     }
 
     private func restoreLast() {
-        let outcome = withAnimation(Motion.spring(reduceMotion)) { session.restoreLast() }
-        respond(to: outcome)
+        let before = session
+        let outcome = withAnimation(Motion.spring(reduceMotion)) {
+            let outcome = session.restoreLast()
+            if outcome == .progress, let restored = before.removed.last { land(restored) }
+            return outcome
+        }
+        respond(to: outcome, before: before)
     }
 
     private func answer(_ choice: Int) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) { session.answer(choice) }
-        respond(to: outcome)
+        respond(to: outcome, before: before)
     }
 
     private func showHint() {
@@ -687,15 +928,17 @@ struct PlaceValueView: View {
         withAnimation(Motion.quick(reduceMotion)) {
             session = PlaceValueSession(task: task, level: level)
             beforeCarry = nil
+            landed = nil
         }
         speakPromptIfEnabled()
     }
 
-    private func respond(to outcome: AnswerOutcome) {
+    private func respond(to outcome: AnswerOutcome, before: PlaceValueSession) {
         if outcome == .solved {
             solvedTotal += 1
         }
         challenge?.report(outcome)
-        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice)
+        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice,
+                           tones: SessionTones.place(before: before, after: session, outcome: outcome), stage: stage)
     }
 }

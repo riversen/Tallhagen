@@ -9,6 +9,11 @@ swiftc \
   Tallhagen/MathLogic.swift \
   Tallhagen/GameSessions.swift \
   Tallhagen/SoundRecipes.swift \
+  Tallhagen/NumberTones.swift \
+  Tallhagen/SessionTones.swift \
+  Tallhagen/GardenMoments.swift \
+  Tallhagen/GardenScore.swift \
+  Tallhagen/GardenLedger.swift \
   Tests/SeededGenerator.swift \
   Tests/LogicChecks.swift \
   Tests/main.swift \

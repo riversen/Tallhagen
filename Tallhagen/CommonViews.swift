@@ -4,6 +4,12 @@ import SwiftUI
 /// a slightly larger gap, so 10, 20, 30 and 40 are easy to recognize at a glance.
 /// Several segments can share one frame (for example 18 teal dots followed by 22 orange dots),
 /// and `placeholders` draws empty, dashed slots after the filled dots to show a missing amount.
+/// While a count runs on the frame, `lighting` says which dots are counted and which swell now,
+/// and a ring marks each ten that the count completes. None of it takes part in layout (the
+/// lights are opacity and scale, the rings an overlay), so the sizes reserved below hold during
+/// a count. A frame that is given no lighting shows none of it.
+/// A frame inside a `CountedFrame` is handed that frame's lighting at all times, although it is nil until
+/// something lights it: these are the dots that a count counts, and they tell the scaffold where they stand.
 struct BeadGroup: View {
     struct Segment {
         let count: Int
@@ -14,24 +20,31 @@ struct BeadGroup: View {
     let placeholders: Int
     let diameter: CGFloat
     let maxColumns: Int
+    /// How the frame is lit at this moment; nil whenever nothing lights it.
+    let lighting: BeadLighting?
+    /// True for a frame that was handed a lighting, be it nil at the moment.
+    private let isCounted: Bool
 
     /// Gap between dots, proportional to their size so small dots stay readable as a group.
     private var spacing: CGFloat { max(3, diameter * 0.3) }
 
-    init(count: Int, tint: Color, diameter: CGFloat = 22, maxColumns: Int = 5, placeholders: Int = 0) {
+    init(count: Int, tint: Color, diameter: CGFloat = 22, maxColumns: Int = 5, placeholders: Int = 0, lighting: BeadLighting?? = .none) {
         self.init(
             segments: [Segment(count: count, tint: tint)],
             placeholders: placeholders,
             diameter: diameter,
-            maxColumns: maxColumns
+            maxColumns: maxColumns,
+            lighting: lighting
         )
     }
 
-    init(segments: [Segment], placeholders: Int = 0, diameter: CGFloat = 22, maxColumns: Int = 5) {
+    init(segments: [Segment], placeholders: Int = 0, diameter: CGFloat = 22, maxColumns: Int = 5, lighting: BeadLighting?? = .none) {
         self.segments = segments
         self.placeholders = max(0, placeholders)
         self.diameter = diameter
         self.maxColumns = max(1, maxColumns)
+        self.lighting = lighting ?? nil
+        if case .some = lighting { isCounted = true } else { isCounted = false }
     }
 
     private var filled: Int { segments.reduce(0) { $0 + max(0, $1.count) } }
@@ -70,7 +83,13 @@ struct BeadGroup: View {
                 .padding(.top, row > 0 && row % rowsPerTen == 0 ? tenGap : 0)
             }
         }
+        .litFrame(lighting)
+        // An overlay, so the ring round a completed ten never changes the frame's size.
+        .overlay(alignment: .topLeading) {
+            TenRings(lighting: lighting, total: total, columns: columns, diameter: diameter, spacing: spacing, tenGap: tenGap)
+        }
         .frame(width: width, alignment: .leading)
+        .pageMark(\.counted, when: isCounted)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
@@ -98,6 +117,9 @@ struct BeadGroup: View {
                     Circle().strokeBorder(.white.opacity(0.5), lineWidth: 1.5)
                 }
                 .frame(width: diameter, height: diameter)
+                // Filled dots only: the empty slots below are what the child is asked to count,
+                // so no count ever dims or lights them.
+                .litDot(index, lighting)
         } else {
             Circle()
                 .strokeBorder(
@@ -165,6 +187,9 @@ struct BigActionButton: View {
         .buttonStyle(BouncyButtonStyle())
         .accessibilityHint(hint ?? "")
         .accessibilityIdentifier(identifier ?? "")
+        // The same name marks the button's place on the page: the scaffold scrolls to it.
+        .id(identifier)
+        .pageMark(\.next, when: identifier == "game.next")
     }
 }
 
@@ -217,8 +242,12 @@ struct StepButton: View {
                 Image(systemName: symbol)
                     .font(.system(size: 25, weight: .heavy))
                 if let title {
+                    // Two lines at most, a little smaller if need be, so that no word breaks at the largest
+                    // text sizes in a narrow window.
                     Text(title)
                         .font(.garden(.body, weight: .bold))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 58)
@@ -289,17 +318,16 @@ struct SoundToggleButton: View {
             withAnimation(Motion.quick(reduceMotion)) {
                 voice.toggle()
             }
-            if !voice {
-                NorwegianVoice.shared.stop()
-                SoundCuePlayer.shared.stopAll()
-            }
+            // Acts on the setting as it is stored now: off silences speech, cues, count notes
+            // and music at once; on lets the music return.
+            SoundSwitch.changed()
             TouchFeedback.light()
             // Turning sound on answers with a tick; turning it off stays silent.
             if voice { SoundCuePlayer.shared.play(.tick, enabled: true) }
         } label: {
             Label(voice ? "Lyd på" : "Lyd av", systemImage: voice ? "speaker.wave.2.fill" : "speaker.slash.fill")
                 // The speaker swaps with the native symbol transition (instant under Reduce Motion).
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .font(.garden(.body, weight: .bold))
                 .lineLimit(1)
                 .foregroundStyle(voice ? GardenStyle.ink : .white)
@@ -391,11 +419,64 @@ struct StatusMessage: View {
     }
 }
 
+/// Where the parts of a page stand that decide when the scaffold moves it, in the page's own coordinates: scrolling
+/// changes none of it. A part that is not on the page is null.
+struct PageMarks: Equatable {
+    /// What a count counts, all of its groups together.
+    var counted = CGRect.null
+    /// The next-task button.
+    var next = CGRect.null
+
+    fileprivate static let space = "page"
+}
+
+private struct PageMarksKey: PreferenceKey {
+    static let defaultValue = PageMarks()
+
+    static func reduce(value: inout PageMarks, nextValue: () -> PageMarks) {
+        let other = nextValue()
+        value.counted = value.counted.union(other.counted)
+        value.next = value.next.union(other.next)
+    }
+}
+
+extension View {
+    /// Tells the scaffold round the page where this view stands on it. Takes no part in layout.
+    func pageMark(_ part: WritableKeyPath<PageMarks, CGRect>, when isMarked: Bool = true) -> some View {
+        background {
+            if isMarked {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PageMarksKey.self, value: {
+                        var marks = PageMarks()
+                        marks[keyPath: part] = proxy.frame(in: .named(PageMarks.space))
+                        return marks
+                    }())
+                }
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// The page as it stands in the window. A plain object, because nothing is drawn from it: what it learns while a
+/// finger scrolls wakes no view.
+private final class PagePlace {
+    var marks = PageMarks()
+    /// The page's top edge and the part of the window between its top safe area and the grass, both in the window.
+    var top: CGFloat = 0
+    var opening = CGRect.zero
+}
+
 /// Common frame for every activity: the game's garden backdrop (paper with a sky band and a
 /// corner sun), back button, title row with the activity's guide creature, and scrolling
 /// content. The creature's mood follows the puzzle state and a small flower sprouts at its
-/// feet while the puzzle is solved. Every call site compiles unchanged: the creature,
-/// mood and progress parameters are optional.
+/// feet while the puzzle is solved, except on a `rewardFree` screen. Every call site compiles
+/// unchanged: the creature, mood, progress and reward-free parameters are optional.
+///
+/// The scaffold is also where a task meets the window's stage: it takes the stage when the
+/// screen appears, clears it when a new puzzle begins (the mood leaves `.happy`) and lets go
+/// of it when the screen goes away. It starts no celebration and no music itself; the stage
+/// does both.
 struct GameScaffold<Content: View>: View {
     let title: String
     let subtitle: String
@@ -404,6 +485,9 @@ struct GameScaffold<Content: View>: View {
     let mood: CreatureMood
     /// 0...1: the snail turns its shell dial with it, the hedgehog sniffs on every change.
     let progress: Double
+    /// True for a screen without tasks to reward (the workshop): no flower sprouts at the
+    /// guide's feet, and the stage celebrates nothing there.
+    let rewardFree: Bool
     let content: Content
 
     @Environment(\.dismiss) private var dismiss
@@ -412,6 +496,20 @@ struct GameScaffold<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Set while the activity plays inside a map node: the title row gives way to the strip.
     @Environment(\.challengeHost) private var challengeHost
+    /// The window's stage. Nil where none was handed down: every call to it below is then
+    /// skipped, and the screen behaves as it does without one.
+    @Environment(\.gardenStage) private var stage
+    /// What the stage answered when this screen took it. The screen names it when it lets go,
+    /// so that a reset which arrives after another screen has taken the stage does nothing.
+    @State private var stageEpoch = 0
+    /// Names the whole page for the scroll back to its top.
+    @Namespace private var pageID
+    /// When the page began to glide by itself; nil while it stands or a finger moves it.
+    @State private var glideStart: Date?
+    /// When a new task took the place of a solved one; nil again as soon as it takes touches.
+    @State private var newTaskStart: Date?
+    /// Where the page and what matters on it stand; read when the page is about to move.
+    @State private var place = PagePlace()
 
     init(
         title: String,
@@ -420,6 +518,7 @@ struct GameScaffold<Content: View>: View {
         creature: GardenCreature? = nil,
         mood: CreatureMood = .idle,
         progress: Double = 0,
+        rewardFree: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
@@ -428,6 +527,7 @@ struct GameScaffold<Content: View>: View {
         self.creature = creature
         self.mood = mood
         self.progress = progress
+        self.rewardFree = rewardFree
         self.content = content()
     }
 
@@ -441,88 +541,210 @@ struct GameScaffold<Content: View>: View {
         ZStack {
             GardenBackground(style: .game(tint))
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 25) {
-                    if let challengeHost {
-                        // Inside a map node: the minimal status strip (back to the map, node
-                        // number, one leaf per task, the guide) replaces the title row.
-                        ChallengeStatusStrip(
-                            host: challengeHost,
-                            tint: tint,
-                            creature: creature,
-                            mood: mood,
-                            progress: progress
-                        )
-                    } else {
-                        HStack {
-                            Button {
-                                NorwegianVoice.shared.stop()
-                                SoundCuePlayer.shared.play(.paper)
-                                dismiss()
-                            } label: {
-                                Label("Tilbake", systemImage: "arrow.left")
-                                    .font(.garden(.body, weight: .bold))
-                                    .foregroundStyle(GardenStyle.ink)
-                                    .padding(.horizontal, 17)
-                                    .frame(minHeight: 48)
-                                    .background(.white, in: Capsule())
-                                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                            }
-                            .buttonStyle(BouncyButtonStyle())
-                            .accessibilityHint("Går tilbake til startsiden")
-                            .accessibilityIdentifier("game.back")
+            ScrollViewReader { page in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 25) {
+                        if let challengeHost {
+                            // Inside a map node: the minimal status strip (back to the map, node
+                            // number, one leaf per task, the guide) replaces the title row.
+                            ChallengeStatusStrip(
+                                host: challengeHost,
+                                tint: tint,
+                                creature: creature,
+                                mood: mood,
+                                progress: progress
+                            )
+                        } else {
+                            HStack {
+                                Button {
+                                    NorwegianVoice.shared.stop()
+                                    SoundCuePlayer.shared.play(.paper)
+                                    dismiss()
+                                } label: {
+                                    // The word keeps its line and its size; TALLHAGEN beside it gives way.
+                                    Label("Tilbake", systemImage: "arrow.left")
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                        .font(.garden(.body, weight: .bold))
+                                        .foregroundStyle(GardenStyle.ink)
+                                        .padding(.horizontal, 17)
+                                        .frame(minHeight: 48)
+                                        .background(.white, in: Capsule())
+                                        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                                }
+                                .buttonStyle(BouncyButtonStyle())
+                                .accessibilityHint("Går tilbake til startsiden")
+                                .accessibilityIdentifier("game.back")
 
-                            Spacer()
+                                Spacer()
 
-                            Text("TALLHAGEN")
-                                .font(.display(16))
-                                .tracking(2)
-                                .foregroundStyle(GardenStyle.muted)
-                                .accessibilityHidden(true)
-                        }
-
-                        HStack(alignment: .center, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(title)
-                                    .font(.display(42))
-                                    .foregroundStyle(GardenStyle.ink)
-                                    .minimumScaleFactor(0.75)
-                                    .lineLimit(1)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .accessibilityIdentifier("game.title")
-                                Text(subtitle)
-                                    .font(.garden(.title3))
+                                Text("TALLHAGEN")
+                                    .font(.display(16))
+                                    .tracking(2)
                                     .foregroundStyle(GardenStyle.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                                    .accessibilityHidden(true)
                             }
-                            if showsCreature, let creature {
-                                Spacer(minLength: 0)
-                                guide(creature)
+
+                            HStack(alignment: .center, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(title)
+                                        .font(.display(42))
+                                        .foregroundStyle(GardenStyle.ink)
+                                        .minimumScaleFactor(0.75)
+                                        .lineLimit(1)
+                                        .accessibilityAddTraits(.isHeader)
+                                        .accessibilityIdentifier("game.title")
+                                    Text(subtitle)
+                                        .font(.garden(.title3))
+                                        .foregroundStyle(GardenStyle.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if showsCreature, let creature {
+                                    Spacer(minLength: 0)
+                                    guide(creature)
+                                }
                             }
                         }
-                    }
 
-                    content
+                        content
+                            .allowsHitTesting(newTaskStart == nil)
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 23)
+                    .frame(maxWidth: 980)
+                    .frame(maxWidth: .infinity)
+                    .id(pageID)
+                    .coordinateSpace(.named(PageMarks.space))
+                    .onPreferenceChange(PageMarksKey.self) { [place] marks in place.marks = marks }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { place.top = $0 }
                 }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 23)
-                .frame(maxWidth: 980)
-                .frame(maxWidth: .infinity)
+                // The lightest tap on the glass would stop a glide for good, half way to the button or to the new
+                // task, and small hands tap again and again. So a finger moves the page when the glide has ended,
+                // and one that is dragging loses its hold a moment before the glide begins.
+                .scrollDisabled(glideStart != nil)
+                .task(id: glideStart) {
+                    guard glideStart != nil else { return }
+                    try? await Task.sleep(for: .seconds(0.05))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeInOut(duration: 0.4)) { scroll(page) }
+                    try? await Task.sleep(for: .seconds(0.45))
+                    guard !Task.isCancelled else { return }
+                    glideStart = nil
+                }
+                .task(id: mood == .happy) {
+                    // The page grows with the solve's own spring, and one that fitted the window until now cannot
+                    // be scrolled before it has grown. So the page moves when the spring has settled, and stands
+                    // still again before the count begins, unless that would take the count out of sight: then the
+                    // count comes first. A next task or a way out in the meantime cancels it.
+                    guard mood == .happy else { return }
+                    let solved = Date()
+                    try? await Task.sleep(for: .seconds(0.35))
+                    guard !Task.isCancelled else { return }
+                    // The way on begins six seconds after the solve at the latest, the glide's own start included.
+                    if glideWouldHideTheCount { await waitForTheCount(until: solved.addingTimeInterval(5.8)) }
+                    guard !Task.isCancelled else { return }
+                    movePage(page)
+                }
+                .onChange(of: mood) { old, new in
+                    guard old == .happy, new != .happy else { return }
+                    if !GardenStage.isFrozen { newTaskStart = .now }
+                    movePage(page)
+                }
+                // The second of two quick taps on the next-task button would answer the new task, which the child has
+                // not seen yet. So the new task takes its first touch after a moment that is longer than the pause
+                // between two such taps and shorter than any look at a task.
+                .task(id: newTaskStart) {
+                    guard newTaskStart != nil else { return }
+                    try? await Task.sleep(for: .seconds(0.4))
+                    guard !Task.isCancelled else { return }
+                    newTaskStart = nil
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place.opening = $0 }
+                // A window that is turned or resized after the solve may take the button out of view again.
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+                    if mood == .happy { movePage(page) }
+                }
             }
         }
         .footerClearance()
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            // In a map task the guide is the island's, as in the status strip and on the card.
+            stageEpoch = stage?.beginTask(StageContext(
+                guide: challengeHost.flatMap { IslandMap.standard.island(containing: $0.node)?.guide.creature } ?? creature,
+                rewardFree: rewardFree,
+                host: challengeHost
+            )) ?? 0
+        }
+        .onChange(of: mood) { old, new in
+            // The solved puzzle gives way to the next one: what still celebrates it ends here.
+            if old == .happy, new != .happy { stage?.newPuzzle(ifEpoch: stageEpoch) }
+        }
+        .onDisappear { stage?.reset(ifEpoch: stageEpoch) }
+    }
+
+    /// True while a count waits for the voice or runs.
+    private var isCounting: Bool {
+        guard let counter = stage?.counter else { return false }
+        return counter.isWaiting || !counter.runningTracks.isEmpty
+    }
+
+    /// The solution is about to be counted, the child sees at least half of what is counted, and the way to the
+    /// next-task button would carry some of it above the window. Dots that the child has scrolled away already
+    /// are no reason to keep the button waiting.
+    private var glideWouldHideTheCount: Bool {
+        let counted = place.marks.counted.offsetBy(dx: 0, dy: place.top)
+        let next = place.marks.next.offsetBy(dx: 0, dy: place.top)
+        guard isCounting, !counted.isNull, !next.isNull else { return false }
+        let glide = next.maxY - place.opening.maxY
+        guard glide > 0, counted.minY < glide else { return false }
+        return min(counted.maxY, place.opening.maxY) - max(counted.minY, 0) >= counted.height / 2
+    }
+
+    /// The count is the lesson and the button is not urgent, so the page stands until the count has ended or was
+    /// stopped. A child who moves the page has seen enough, and past `latest` the way on counts for more: a count may
+    /// wait long for the voice.
+    private func waitForTheCount(until latest: Date) async {
+        let top = place.top
+        while isCounting, abs(place.top - top) < 4, latest.timeIntervalSinceNow > 0 {
+            try? await Task.sleep(for: .seconds(min(0.1, max(0, latest.timeIntervalSinceNow))))
+            if Task.isCancelled { return }
+        }
+    }
+
+    /// Moves the page in one glide, or in one step under Reduce Motion and in a frozen process. A screen without
+    /// tasks to reward has neither a next-task button nor a new task, and stays put.
+    private func movePage(_ page: ScrollViewProxy) {
+        guard !rewardFree else { return }
+        if reduceMotion || GardenStage.isFrozen { scroll(page) } else { glideStart = .now }
+    }
+
+    /// Solved: the least movement that shows the whole next-task button clear of the grass, with the success
+    /// sentence above it, and none when it is in view. The button comes last on the page, which is often taller
+    /// than the window. Otherwise back to the top, where the task is stated: a tall page would stay where the
+    /// solve left it, with the statement above the window.
+    private func scroll(_ page: ScrollViewProxy) {
+        if mood == .happy {
+            // An optional, because the button's place is named by its optional identifier.
+            page.scrollTo(Optional("game.next"))
+        } else {
+            page.scrollTo(pageID, anchor: .top)
+        }
     }
 
     /// The guide beside the title. While the puzzle is solved a small flower in the game's
-    /// colour grows at its feet and leaves with the next puzzle (never for the hedgehog:
-    /// the workshop has no tasks to reward).
+    /// colour grows at its feet and leaves with the next puzzle (never on a reward-free
+    /// screen: the workshop has no tasks to reward). The guide is drawn through `ToyCreature`,
+    /// which lets it bob on the notes of its own phrase after a solve; it is no toy here, so
+    /// it takes no touches.
     private func guide(_ creature: GardenCreature) -> some View {
         ZStack(alignment: .bottomLeading) {
-            CreatureView(creature: creature, mood: mood, size: 88)
+            ToyCreature(creature: creature, mood: mood, size: 88)
                 .environment(\.creatureProgress, progress)
-            if mood == .happy && creature != .hedgehog {
+            if mood == .happy && !rewardFree {
                 GardenFlower(tint: tint.opacity(0.7), size: 26)
                     .offset(x: 2, y: 2)
                     .transition(.scale(scale: 0.1, anchor: .bottom).combined(with: .opacity))
@@ -533,11 +755,11 @@ struct GameScaffold<Content: View>: View {
     }
 }
 
-/// Keeps a pushed screen's content clear of the grass footer. The footer is a safe-area inset
-/// on the navigation stack, which the root screen honours, but screens pushed inside the stack
-/// receive only the system safe area, so their scroll views would end under the grass. The
-/// modifier reads the inset the screen actually received and adds the footer's height when it
-/// is missing (never twice).
+/// Keeps a page's content clear of the grass footer. The footer is a safe-area inset on the
+/// navigation stack, but the pages inside the stack, the root included, receive only the
+/// system safe area, so their scroll views would end under the grass. The modifier reads the
+/// inset the page actually received and adds the footer's height when it is missing (never
+/// twice).
 struct FooterClearance: ViewModifier {
     func body(content: Content) -> some View {
         GeometryReader { proxy in
@@ -596,24 +818,32 @@ struct GardenFooter<Content: View>: View {
     /// the strip, where the sound capsule rests, never holds a flower.
     private var sideFlowers: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            flowerCluster
+            flowerCluster(first: 0)
             Spacer(minLength: 0)
-            flowerCluster
+            flowerCluster(first: 3)
                 .scaleEffect(x: -1, y: 1, anchor: .center)
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 22)
     }
 
+    /// One corner's flowers. They are numbered so that the window's stage can let single
+    /// flowers nod: `first` and the two after it, counted from the screen's edge inwards (the
+    /// trailing corner is drawn mirrored): 0 to 2 in the leading corner and 3 to 5 in the
+    /// trailing one, 0 and 3 at compact widths, where each corner has one flower.
     @ViewBuilder
-    private var flowerCluster: some View {
+    private func flowerCluster(first: Int) -> some View {
         if horizontalSizeClass == .compact {
             GardenFlower(tint: GardenStyle.petalPink, size: 28)
+                .footerNod(first)
         } else {
             HStack(alignment: .bottom, spacing: 8) {
                 GardenFlower(tint: GardenStyle.petalPink, size: 34)
+                    .footerNod(first)
                 GardenFlower(tint: GardenStyle.sunGlow, size: 28)
+                    .footerNod(first + 1)
                 GardenFlower(tint: GardenStyle.lilac, size: 32)
+                    .footerNod(first + 2)
             }
         }
     }

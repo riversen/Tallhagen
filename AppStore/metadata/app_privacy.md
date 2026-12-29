@@ -1,6 +1,6 @@
 # App Privacy answers for Tallhagen (App Store Connect)
 
-These are the answers to type into the **App Privacy** section of App Store Connect for Tallhagen 1.0 and 1.1 (the sound cues of 1.1 collect nothing). They are written so that the owner filling in the form and an App Review reader can both see why every answer is "no": the app has no network code at all, so it never sends anything off the iPad.
+These are the answers to type into the **App Privacy** section of App Store Connect for Tallhagen 1.0 and 1.1 (the sound cues, the count notes and the music of 1.1 collect nothing). They are written so that the owner filling in the form and an App Review reader can both see why every answer is "no": the app has no network code at all, so it never sends anything off the iPad.
 
 ## Summary
 
@@ -30,10 +30,10 @@ Apple defines "collect", for this form, as transmitting data off the device in a
 Tallhagen:
 
 - makes no network connections of any kind: no URL loading, no sockets, no web views, no links that open a browser;
-- contains no third-party code: no SDKs, no analytics, no advertising, no crash-reporting libraries. The only frameworks it uses are Apple's SwiftUI, Foundation, UIKit and AVFoundation (for on-device speech synthesis);
+- contains no third-party code: no SDKs, no analytics, no advertising, no crash-reporting libraries. The only frameworks it uses are Apple's SwiftUI, Foundation, UIKit and AVFoundation (for on-device speech synthesis and, since 1.1, for playing the sound cues, the count notes and the music, all computed in the app itself; audio output only);
 - has no accounts, sign-in, purchases or subscriptions;
 - never asks for the microphone, camera, location, contacts, photos or any other permission;
-- stores exactly four values with Apple's UserDefaults on the iPad: the chosen level (`learningLevel`), whether speech is on (`speakNorwegian`), the number of solved tasks (`solvedTotal`) and the stars earned on the island map (`islandStars`, one short text holding the stars per map task). The app never sends them off the device; they are not identifiers and are deleted with the app. Under Apple's definition they are not collected.
+- stores exactly five values with Apple's UserDefaults on the iPad: the chosen level (`learningLevel`), whether sound is on (`speakNorwegian`), whether music is on (`musicOn`, since 1.1, build 4), the number of solved tasks (`solvedTotal`) and the stars earned on the island map (`islandStars`, one short text holding the stars per map task). The app never sends them off the device; they are not identifiers and are deleted with the app. Under Apple's definition they are not collected.
 
 Because nothing is transmitted, there are no "third-party partners" either.
 
@@ -49,7 +49,7 @@ The full list of data types is shown only after answering "Yes". If it ever appe
 | Location | Precise Location, Coarse Location | No location services. |
 | Sensitive Info | Sensitive Info | Nothing of this kind exists in the app. |
 | Contacts | Contacts | No access to the contacts database. |
-| User Content | Emails or Text Messages, Photos or Videos, Audio Data, Gameplay Content, Customer Support, Other User Content | No messages, photos, recordings or support channel. The app never sends gameplay state (the four stored values) off the device. |
+| User Content | Emails or Text Messages, Photos or Videos, Audio Data, Gameplay Content, Customer Support, Other User Content | No messages, photos, recordings or support channel. The app never sends gameplay state (the five stored values) off the device. |
 | Browsing History | Browsing History | No web content. |
 | Search History | Search History | No search. |
 | Identifiers | User ID, Device ID | No accounts, no advertising identifier, no device identifiers read or sent. |
@@ -70,15 +70,15 @@ Answer **No** wherever tracking is asked about. Tracking means linking data abou
 
 - `NSPrivacyTracking` is false.
 - `NSPrivacyCollectedDataTypes` is an empty array: nothing collected.
-- `NSPrivacyAccessedAPITypes` has one entry, `NSPrivacyAccessedAPICategoryUserDefaults`, with reason `CA92.1` (reading and writing user defaults that are accessible only to the app itself). This covers the four `@AppStorage` keys above. No other required-reason API family is used (no file timestamp, system boot time, disk space or active keyboard APIs).
+- `NSPrivacyAccessedAPITypes` has two entries. `NSPrivacyAccessedAPICategoryUserDefaults`, with reason `CA92.1` (reading and writing user defaults that are accessible only to the app itself), covers the five `@AppStorage` keys above; the fifth, `musicOn`, needed no change of the manifest. `NSPrivacyAccessedAPICategorySystemBootTime`, with reason `35F9.1` (measuring the time between events inside the app), was added in 1.1, build 3: `SoundCuePlayer` in `Tallhagen/Theme.swift` reads `ProcessInfo.processInfo.systemUptime` so that a fast series of sound cues is thinned out, and the value never leaves the app. Build 2 of 1.1 lacked this entry, so App Store Connect could not use it. No other required-reason API family is used (no file timestamp, disk space or active keyboard APIs).
 - There is no `NSPrivacyTrackingDomains` key, because no tracking domains exist; the app never contacts any domain at all.
 - There are no third-party SDKs, so no SDK privacy manifests or signatures are involved.
 
-If Apple's upload validation ever reports a missing reason for a required-reason API, that would mean new code was added; review the manifest at that point.
+`Tools/release.sh` refuses to archive when the app's code uses a required-reason API that the manifest does not declare, and the unit test `PrivacyManifestTests` checks the manifest inside the built app. If Apple's upload validation ever reports a missing reason (ITMS-91053), new code was added: declare its category with an approved reason before uploading again.
 
 ## A short statement for the App Review notes
 
-If a sentence about privacy is wanted in the "Notes" field of App Review Information: "Tallhagen is fully offline. It contains no network code, no third-party SDKs, no analytics, no advertising, no accounts and no purchases. The only stored data is four local values (level, sound on or off, solved-task count, stars on the island map) in UserDefaults; the app never sends them off the device. Speech uses Apple's on-device speech synthesis; no audio is recorded."
+If a sentence about privacy is wanted in the "Notes" field of App Review Information: "Tallhagen is fully offline. It contains no network code, no third-party SDKs, no analytics, no advertising, no accounts and no purchases. The only stored data is five local values (level, sound on or off, music on or off, solved-task count, stars on the island map) in UserDefaults; the app never sends them off the device. Speech uses Apple's on-device speech synthesis, and the sounds and the music are generated in code on the device; no audio is recorded."
 
 ## Keeping the answers true
 

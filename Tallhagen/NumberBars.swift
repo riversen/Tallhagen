@@ -6,8 +6,9 @@ import SwiftUI
 // say the same number. Totals above ten stand as tens rods beside a unit bar. The rules live in
 // MathLogic.swift (`BarRules`, `BarPuzzle`) and the state in GameSessions.swift (`BarSession`);
 // this file adds layout, the tap, drag and swipe gestures, the animations (all skipped under
-// Reduce Motion) and speech. The bars are original characters: plain rounded columns with dot
-// eyes and a line mouth, no limbs, no numerals with faces, no third-party likeness.
+// Reduce Motion), count notes, sound cues and speech. The bars sound and are counted, but no solve
+// and no count makes them hop or changes their faces. They are original characters: plain rounded
+// columns with dot eyes and a line mouth, no limbs, no numerals with faces, no third-party likeness.
 
 enum BarMetrics {
     /// Height of one unit.
@@ -303,18 +304,75 @@ struct NumberBarView: View {
     }
 }
 
+/// The mark on one bar when a count comes to it: a white veil that fades in 0.3 s. With Reduce Motion, in a
+/// frozen process, under Increase Contrast and with Dim Flashing Lights on it is an ink outline round the bar
+/// for as long as its step is lit. Put it in an overlay of the bar. It never moves the bar, and it is gone in
+/// the same update as the lighting.
+private struct BarCountPulse: View {
+    /// The bar's place among the bars that are counted: the lighting counts bars, not units.
+    let index: Int
+    let lighting: BeadLighting?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
+
+    private var isOutlined: Bool {
+        reduceMotion || GardenStage.isFrozen || contrast == .increased || dimFlashingLights
+    }
+
+    var body: some View {
+        Group {
+            // Only a count dims. The flourish at a solve, which lets the parts of a solution swell in turn, does
+            // not, and the bars leave it out: they are counted, but a solve gives them no reaction of their own.
+            if let lighting, lighting.dims, lighting.pulse.contains(index) {
+                if isOutlined {
+                    BarMetrics.shape
+                        .strokeBorder(GardenStyle.ink, lineWidth: 2)
+                        .padding(-2)
+                        .transition(.identity)
+                } else {
+                    // A new veil for every step, also when a count is started again on the same bar.
+                    BarVeil()
+                        .id(lighting.beat)
+                        .transition(.identity)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The white veil of one counted bar: it fades once, from the moment it appears.
+private struct BarVeil: View {
+    @State private var hasFaded = false
+
+    var body: some View {
+        BarMetrics.shape
+            .fill(Color.white)
+            .opacity(hasFaded ? 0 : 0.35)
+            .animation(.linear(duration: 0.3), value: hasFaded)
+            .onAppear { hasFaded = true }
+    }
+}
+
 /// A built total as tens rods beside a unit bar (14 → one rod and a 4-bar), standing on one line.
+/// `lighting` marks the rod or bar that a count sounds now: the rods first, then the unit bar.
 struct BarComposition: View {
     let total: Int
     var numeralOpacity: Double = 1
+    var lighting: BeadLighting? = nil
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            ForEach(0..<BarRules.rods(in: total), id: \.self) { _ in
+            ForEach(0..<BarRules.rods(in: total), id: \.self) { index in
                 NumberBarView(value: BarRules.maximumBarValue, numeralOpacity: numeralOpacity)
+                    .overlay { BarCountPulse(index: index, lighting: lighting) }
             }
             if BarRules.units(in: total) > 0 {
                 NumberBarView(value: BarRules.units(in: total), numeralOpacity: numeralOpacity)
+                    .overlay { BarCountPulse(index: BarRules.rods(in: total), lighting: lighting) }
             }
         }
         .accessibilityElement(children: .ignore)
@@ -355,36 +413,13 @@ private struct ShakeEffect: GeometryEffect {
     }
 }
 
-/// Twelve small capsules that fly out in a ring and fade in 0.55 s when two bars combine.
-/// Capsules, not circles, so the burst never looks like counted units. Never created under
-/// Reduce Motion (the caller checks) and invisible before the first trigger.
-private struct ParticleRing: View {
-    let trigger: Int
-    let tint: Color
+/// Lets the touches through a bar that is leaving the shelf. While it fades out it still stands in its slot, above the
+/// bar that slides in there, and without this iPadOS 17.0 gives it the next touch, which is then lost.
+private struct DepartingBarTouches: ViewModifier {
+    let isDeparting: Bool
 
-    var body: some View {
-        KeyframeAnimator(initialValue: 0.0, trigger: trigger) { progress in
-            ZStack {
-                ForEach(0..<12, id: \.self) { index in
-                    let angle = Double(index) * 30 * .pi / 180
-                    let distance = 18 + 46 * progress
-                    Capsule()
-                        .fill(index % 3 == 0 ? GardenStyle.yellow : (index % 3 == 1 ? tint : GardenStyle.petalPink))
-                        .frame(width: 5, height: 11)
-                        .rotationEffect(.radians(angle + .pi / 2))
-                        .scaleEffect(1 - 0.5 * progress)
-                        .offset(x: cos(angle) * distance, y: sin(angle) * distance)
-                }
-            }
-            .opacity(trigger == 0 ? 0 : 1 - progress)
-        } keyframes: { _ in
-            KeyframeTrack {
-                LinearKeyframe(1.0, duration: 0.55)
-            }
-        }
-        .frame(width: 150, height: 150)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
+    func body(content: Content) -> some View {
+        content.allowsHitTesting(!isDeparting)
     }
 }
 
@@ -430,6 +465,9 @@ struct BarGameView: View {
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.challengeHost) private var challenge
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
+    /// The window's stage: every move is handed to it, and it celebrates and counts the solution.
+    @Environment(\.gardenStage) private var stage
 
     @State private var session: BarSession
     @State private var drag: BarDrag?
@@ -445,8 +483,12 @@ struct BarGameView: View {
     @State private var squashedID: UUID?
     @State private var flashIDs: Set<UUID> = []
     @State private var recoil: [UUID: CGFloat] = [:]
-    @State private var ringTrigger = 0
-    @State private var ringCentre: CGPoint = .zero
+    /// The landing of the built bars: rises with every bar that lands on the building site and goes back to
+    /// 0, which is rest, with every other move and with a new task, so that bars which are drawn anew later
+    /// (the play area changes its layout) do not squash as if one had just landed.
+    @State private var landingTrigger = 0
+    /// The bar that landed was carried there and let go, not tapped.
+    @State private var landedFromDrag = false
 
     private static let playSpace = "barPlay"
 
@@ -465,6 +507,8 @@ struct BarGameView: View {
     private var numeralOpacity: Double { BarRules.numeralOpacity(forMaximum: activity.maximum) }
     private var isBuild: Bool { session.mode == .build }
     private var tint: Color { GardenStyle.blue }
+    /// The count of the solution: the built bars, or the two parts of the cut. Nil until the task is solved.
+    private var solvedPlan: TonePlan? { SessionTones.bar(before: session, after: session, outcome: .solved) }
 
     var body: some View {
         GameScaffold(
@@ -538,6 +582,7 @@ struct BarGameView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(session.prompt)
                 .accessibilityIdentifier("bar.target")
+                .countAction("bar.shelf") { isBuild ? nil : solvedPlan }
                 Text(isBuild ? "med stolpene" : "Begge delene må bli riktige.")
                     .font(.garden(.subheadline, weight: .semibold))
                     .foregroundStyle(GardenStyle.muted)
@@ -616,11 +661,6 @@ struct BarGameView: View {
                 cutMarkers(for: session.shelf[index], frame: barFrame(index: index, value: session.shelf[index].value))
                     .zIndex(20)
             }
-
-            if !reduceMotion {
-                ParticleRing(trigger: ringTrigger, tint: tint)
-                    .position(ringCentre)
-            }
         }
         .frame(width: shelfWidth, height: shelfHeight)
         .onGeometryChange(for: CGRect.self) { proxy in
@@ -629,6 +669,17 @@ struct BarGameView: View {
             shelfFrame = frame
         }
         .animation(Motion.spring(reduceMotion), value: session.shelf.count)
+        .overlay {
+            // Without a building site the solution stands on the shelf, so the shelf is what glows. The outline
+            // stands a little outside it, so that it goes round the ends of the soil line and not through them.
+            if !isBuild {
+                Color.clear
+                    .solvedGlow(tint: tint, always: true)
+                    .padding([.horizontal, .bottom], -10)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             // A drag the system cancelled (the app went inactive) never reports an end.
             if phase != .active, drag != nil {
@@ -655,6 +706,15 @@ struct BarGameView: View {
             .overlay {
                 if flashIDs.contains(piece.id) {
                     BarMetrics.shape.fill(Color.white.opacity(0.8))
+                }
+            }
+            .overlay {
+                // The two parts of a solved cut are counted where they stand. Only a solved task has the mark:
+                // the bar of the next task must not be handed what is left of the last count.
+                if !isBuild, session.isSolved {
+                    CountedFrame("bar.shelf", plan: { solvedPlan }) { lighting in
+                        BarCountPulse(index: index, lighting: lighting)
+                    }
                 }
             }
             .overlay {
@@ -691,6 +751,15 @@ struct BarGameView: View {
                     }
                 }
             }
+            // The usual fade both ways. Only the removal takes the touches away: a bar that is arriving can be
+            // tapped and lifted at once.
+            .transition(.asymmetric(
+                insertion: .opacity,
+                removal: .opacity.combined(with: .modifier(
+                    active: DepartingBarTouches(isDeparting: true),
+                    identity: DepartingBarTouches(isDeparting: false)
+                ))
+            ))
     }
 
     /// The dashed line that follows the finger while cutting.
@@ -757,8 +826,11 @@ struct BarGameView: View {
             ZStack(alignment: .bottomLeading) {
                 BarGhostComposition(total: session.target, tint: zoneDragging ? tint : GardenStyle.muted.opacity(0.7))
                 if session.placedTotal > 0 {
-                    BarComposition(total: session.placedTotal, numeralOpacity: numeralOpacity)
-                        .transition(.scale(scale: 0.8, anchor: .bottom).combined(with: .opacity))
+                    CountedFrame("bar.zone", plan: { solvedPlan }) { lighting in
+                        BarComposition(total: session.placedTotal, numeralOpacity: numeralOpacity, lighting: lighting)
+                    }
+                    .landing(trigger: landingTrigger, momentum: landedFromDrag)
+                    .transition(.scale(scale: 0.8, anchor: .bottom).combined(with: .opacity))
                 }
             }
             .frame(minHeight: BarMetrics.maximumHeight + 12, alignment: .bottom)
@@ -786,6 +858,8 @@ struct BarGameView: View {
             }
             .animation(Motion.quick(reduceMotion), value: isHoveringZone)
             .animation(Motion.spring(reduceMotion), value: session.placedTotal)
+            // The corner radius is the building site's own.
+            .solvedGlow(tint: tint, cornerRadius: 22, always: true)
             .contentShape(Rectangle())
             .onTapGesture(perform: takeBackLast)
             .onGeometryChange(for: CGRect.self) { proxy in
@@ -799,6 +873,9 @@ struct BarGameView: View {
             .accessibilityHint("Trykk for å ta tilbake den siste stolpen")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("bar.zone")
+            // VoiceOver's action that plays the count of the built bars. It is offered only while the task is
+            // solved: until then there is no plan.
+            .countAction("bar.zone") { solvedPlan }
 
             Text("Ditt tall: \(session.placedTotal)")
                 .font(.display(26))
@@ -908,7 +985,7 @@ struct BarGameView: View {
                         if let target {
                             combine(piece, onto: target)
                         } else if overZone {
-                            place(piece)
+                            place(piece, fromDrag: true)
                         }
                     case .cut:
                         if horizontal >= 28, piece.value > 1, let row = current.cutRow {
@@ -942,12 +1019,13 @@ struct BarGameView: View {
         if isBuild {
             if piece.value > session.remaining {
                 // Refused, but the cut markers appear so the bar can be made to fit.
+                let before = session
                 let outcome = session.place(piece.id)
                 reject(piece)
                 withAnimation(Motion.quick(reduceMotion)) { cutSelection = piece.id }
-                respond(to: outcome)
+                respond(to: outcome, before: before)
             } else {
-                place(piece)
+                place(piece, fromDrag: false)
             }
         } else {
             guard piece.value > 1 else { return }
@@ -958,32 +1036,39 @@ struct BarGameView: View {
         }
     }
 
-    private func place(_ piece: NumberPiece) {
+    private func place(_ piece: NumberPiece, fromDrag: Bool) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
-            session.place(piece.id)
+            let outcome = session.place(piece.id)
+            if outcome == .progress || outcome == .solved {
+                // In the same update as the bar, so a first bar arrives with its landing.
+                landingTrigger += 1
+                landedFromDrag = fromDrag
+            }
+            return outcome
         }
         if outcome == .rejected { reject(piece) }
         cutSelection = nil
-        respond(to: outcome)
+        respond(to: outcome, before: before)
     }
 
     private func combine(_ piece: NumberPiece, onto targetID: UUID) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
             session.combine(piece.id, onto: targetID)
         }
         if outcome == .rejected {
             reject(piece)
-        } else if let combined = session.lastCombined,
-                  let slot = session.shelf.firstIndex(where: { $0.id == combined }) {
-            // Looked up after the merge: the carried bar has left the shelf, so a bar carried
-            // from the left ends one slot further left than its target stood.
-            celebrateCombine(combined, slot: slot)
+        } else if let combined = session.lastCombined {
+            landingTrigger = 0
+            celebrateCombine(combined)
         }
         cutSelection = nil
-        respond(to: outcome)
+        respond(to: outcome, before: before)
     }
 
     private func split(_ piece: NumberPiece, bottom: Int) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
             session.split(piece.id, bottom: bottom)
         }
@@ -991,20 +1076,29 @@ struct BarGameView: View {
         if outcome == .rejected {
             reject(piece)
         } else if outcome != .ignored {
+            landingTrigger = 0
             animateSplit(session.lastSplit)
         }
-        respond(to: outcome)
+        respond(to: outcome, before: before)
     }
 
     private func takeBackLast() {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
             session.takeBackLast()
         }
         guard outcome != .ignored else { return }
-        GameFeedback.react(to: .progress, feedback: session.feedback ?? "Stolpen er tilbake på hyllen.", voiceEnabled: voice)
+        landingTrigger = 0
+        GameFeedback.react(
+            to: .progress,
+            feedback: session.feedback ?? "Stolpen er tilbake på hyllen.",
+            voiceEnabled: voice,
+            tones: SessionTones.bar(before: before, after: session, outcome: outcome),
+            stage: stage
+        )
     }
 
-    /// Shake and spring back (haptics and the spoken sentence come from `respond`).
+    /// Shake and spring back (haptics, the knock and the spoken sentence come from `respond`).
     private func reject(_ piece: NumberPiece) {
         guard !reduceMotion else { return }
         shakingID = piece.id
@@ -1013,13 +1107,9 @@ struct BarGameView: View {
         }
     }
 
-    /// Squash-and-stretch of the new bar and a particle ring around it.
-    private func celebrateCombine(_ id: UUID, slot: Int) {
+    /// Squash-and-stretch of the new bar.
+    private func celebrateCombine(_ id: UUID) {
         guard !reduceMotion else { return }
-        let value = session.shelfPiece(id)?.value ?? 1
-        let frame = barFrame(index: slot, value: value)
-        ringCentre = CGPoint(x: frame.midX, y: frame.midY)
-        ringTrigger += 1
         squashedID = id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.5)) {
@@ -1028,10 +1118,10 @@ struct BarGameView: View {
         }
     }
 
-    /// A brief white flash on both parts and a small recoil apart.
+    /// A brief white flash on both parts (not with Dim Flashing Lights on) and a small recoil apart.
     private func animateSplit(_ ids: [UUID]) {
         guard !reduceMotion, ids.count == 2 else { return }
-        flashIDs = Set(ids)
+        if !dimFlashingLights { flashIDs = Set(ids) }
         recoil = [ids[0]: -9, ids[1]: 9]
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.55)) {
@@ -1068,15 +1158,23 @@ struct BarGameView: View {
             drag = nil
             hoverTargetID = nil
             isHoveringZone = false
+            landingTrigger = 0
         }
         speakPromptIfEnabled()
     }
 
-    private func respond(to outcome: AnswerOutcome) {
+    /// `before` is the session as it was before the move: what sounds is told from the two sessions.
+    private func respond(to outcome: AnswerOutcome, before: BarSession) {
         if outcome == .solved {
             solvedTotal += 1
         }
         challenge?.report(outcome)
-        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice)
+        GameFeedback.react(
+            to: outcome,
+            feedback: session.feedback,
+            voiceEnabled: voice,
+            tones: SessionTones.bar(before: before, after: session, outcome: outcome),
+            stage: stage
+        )
     }
 }

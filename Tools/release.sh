@@ -12,8 +12,8 @@
 #                  Tallhagen.xcodeproj/project.pbxproj for this run only and is never written into the
 #                  project; the team chosen in Xcode is stored there on purpose.
 #   BUILD_NUMBER   passed to xcodebuild as CURRENT_PROJECT_VERSION=<n> (whole number; every upload of
-#                  the same version needs a higher one). Default: the value in the project (1).
-#   VERSION        passed to xcodebuild as MARKETING_VERSION=<x>, for example 1.0.1. Default: the project (1.0).
+#                  the same version needs a higher one). Default: the value in the project (4).
+#   VERSION        passed to xcodebuild as MARKETING_VERSION=<x>, for example 1.2. Default: the project (1.1).
 #   EXPORT_DIR     folder for the export; default "$HOME/Desktop/Tallhagen-export-<timestamp>"
 #                  (or "$HOME/Desktop/Tallhagen-upload-<timestamp>" with --upload, where only logs land).
 #                  Must lie outside the project folder.
@@ -24,7 +24,8 @@
 # What the script does, in order:
 #   1. refuses to run while the app's PRODUCT_BUNDLE_IDENTIFIER still starts with com.example
 #   2. reads DEVELOPMENT_TEAM from the project file (or TEAM_ID) and refuses when none is set
-#   3. checks the app icon (no alpha channel) and lints the privacy manifest and export options
+#   3. checks the app icon (no alpha channel), lints the privacy manifest and export options, and
+#      refuses when the app's code uses a required-reason API the privacy manifest does not declare
 #   4. refuses while PrivacyPolicy.address in Tallhagen/Theme.swift is empty or not an https address
 #      (--dry-run only warns; AppStore/SUBMISSION-CHECKLIST.md step 2.7 says how to set it)
 #   5. runs ./Tests/run.sh
@@ -205,6 +206,35 @@ else
 fi
 plutil -lint "$privacy_manifest" >/dev/null || die "the privacy manifest does not lint."
 note "privacy manifest lints: $privacy_manifest"
+# Required-reason APIs: App Store Connect refuses a build whose code uses one of these API families
+# without declaring it in the privacy manifest (ITMS-91053, "Missing API declaration"). Version 12
+# called ProcessInfo.systemUptime without declaring it, so build 1.1 (2) could not be used. Each
+# family is found by its API names in the app's Swift sources (comments included, which can only make
+# the check stricter); the manifest must declare its category with at least one reason.
+declared_api_types=" "
+api_index=0
+while api_type="$(plutil -extract "NSPrivacyAccessedAPITypes.$api_index.NSPrivacyAccessedAPIType" raw -o - "$privacy_manifest" 2>/dev/null)"; do
+  if plutil -extract "NSPrivacyAccessedAPITypes.$api_index.NSPrivacyAccessedAPITypeReasons.0" raw -o - "$privacy_manifest" >/dev/null 2>&1; then
+    declared_api_types="$declared_api_types$api_type "
+  fi
+  api_index=$((api_index + 1))
+done
+require_declared_api() {
+  local category="$1" pattern="$2" what="$3" users status
+  users="$(grep -lE "$pattern" "$project_root"/Tallhagen/*.swift)" && status=0 || status=$?
+  [[ "$status" -le 1 ]] || die "could not search Tallhagen/*.swift for $what (grep exit status $status)."
+  [[ -n "$users" ]] || return 0
+  users="$(printf '%s\n' "$users" | sed 's#.*/##' | tr '\n' ' ')"
+  users="${users% }"
+  [[ "$declared_api_types" == *" $category "* ]] \
+    || die "the app's code uses $what ($users), but the privacy manifest does not declare $category with a reason. App Store Connect would refuse the build (ITMS-91053): add the category with an approved reason to Tallhagen/PrivacyInfo.xcprivacy."
+  note "required-reason API declared: $category (named in $users)"
+}
+require_declared_api NSPrivacyAccessedAPICategoryUserDefaults '\bUserDefaults\b|@AppStorage|\bNSUserDefaults\b' 'UserDefaults'
+require_declared_api NSPrivacyAccessedAPICategorySystemBootTime '\bsystemUptime\b|\bmach_absolute_time\b' 'the system boot time (systemUptime or mach_absolute_time)'
+require_declared_api NSPrivacyAccessedAPICategoryFileTimestamp '\b(creationDate|modificationDate|fileModificationDate|contentModificationDateKey|creationDateKey)\b|\b(getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|stat|fstat|fstatat|lstat)\(' 'file timestamps'
+require_declared_api NSPrivacyAccessedAPICategoryDiskSpace '\b(volumeAvailableCapacityKey|volumeAvailableCapacityForImportantUsageKey|volumeAvailableCapacityForOpportunisticUsageKey|volumeTotalCapacityKey|systemFreeSize|systemSize)\b|\b(statfs|statvfs|fstatfs|fstatvfs|getattrlist|fgetattrlist|getattrlistat)\(' 'disk space'
+require_declared_api NSPrivacyAccessedAPICategoryActiveKeyboards '\bactiveInputModes\b' 'the active keyboards (activeInputModes)'
 plutil -lint "$export_options_template" >/dev/null || die "AppStore/ExportOptions.plist does not lint."
 grep -q 'TEAM_ID_PLACEHOLDER' "$export_options_template" \
   || die "AppStore/ExportOptions.plist no longer contains TEAM_ID_PLACEHOLDER; the project copy must never hold a real team id."

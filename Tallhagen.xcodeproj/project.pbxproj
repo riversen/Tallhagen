@@ -28,6 +28,18 @@
 		0000000000000000000000DA /* PlaceValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007A /* PlaceValue.swift */; };
 		0000000000000000000000DB /* Balance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007B /* Balance.swift */; };
 		0000000000000000000000DC /* SoundRecipes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007C /* SoundRecipes.swift */; };
+		0000000000000000000000DD /* NumberTones.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007D /* NumberTones.swift */; };
+		0000000000000000000000DE /* SessionTones.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007E /* SessionTones.swift */; };
+		0000000000000000000000DF /* GardenScore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000007F /* GardenScore.swift */; };
+		0000000000000000000000E0 /* GardenMoments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000080 /* GardenMoments.swift */; };
+		0000000000000000000000E1 /* GardenLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000081 /* GardenLedger.swift */; };
+		0000000000000000000000E2 /* GardenMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000082 /* GardenMusic.swift */; };
+		0000000000000000000000E3 /* CountAlong.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000083 /* CountAlong.swift */; };
+		0000000000000000000000E4 /* GardenStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000084 /* GardenStage.swift */; };
+		0000000000000000000000E5 /* Feel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000085 /* Feel.swift */; };
+		0000000000000000000000E6 /* GardenPlot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000086 /* GardenPlot.swift */; };
+		0000000000000000000000E7 /* MapJourney.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000087 /* MapJourney.swift */; };
+		0000000000000000000000E8 /* GuideToys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000088 /* GuideToys.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -66,6 +78,18 @@
 		00000000000000000000007A /* PlaceValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceValue.swift; sourceTree = "<group>"; };
 		00000000000000000000007B /* Balance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Balance.swift; sourceTree = "<group>"; };
 		00000000000000000000007C /* SoundRecipes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundRecipes.swift; sourceTree = "<group>"; };
+		00000000000000000000007D /* NumberTones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NumberTones.swift; sourceTree = "<group>"; };
+		00000000000000000000007E /* SessionTones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionTones.swift; sourceTree = "<group>"; };
+		00000000000000000000007F /* GardenScore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenScore.swift; sourceTree = "<group>"; };
+		000000000000000000000080 /* GardenMoments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenMoments.swift; sourceTree = "<group>"; };
+		000000000000000000000081 /* GardenLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenLedger.swift; sourceTree = "<group>"; };
+		000000000000000000000082 /* GardenMusic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenMusic.swift; sourceTree = "<group>"; };
+		000000000000000000000083 /* CountAlong.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CountAlong.swift; sourceTree = "<group>"; };
+		000000000000000000000084 /* GardenStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenStage.swift; sourceTree = "<group>"; };
+		000000000000000000000085 /* Feel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Feel.swift; sourceTree = "<group>"; };
+		000000000000000000000086 /* GardenPlot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenPlot.swift; sourceTree = "<group>"; };
+		000000000000000000000087 /* MapJourney.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapJourney.swift; sourceTree = "<group>"; };
+		000000000000000000000088 /* GuideToys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideToys.swift; sourceTree = "<group>"; };
 		000000000000000000000070 /* TallhagenTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TallhagenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000071 /* TallhagenUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TallhagenUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000072 /* TallhagenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TallhagenTests.swift; sourceTree = "<group>"; };
@@ -130,6 +154,18 @@
 				00000000000000000000007A /* PlaceValue.swift */,
 				00000000000000000000007B /* Balance.swift */,
 				00000000000000000000007C /* SoundRecipes.swift */,
+				00000000000000000000007D /* NumberTones.swift */,
+				00000000000000000000007E /* SessionTones.swift */,
+				00000000000000000000007F /* GardenScore.swift */,
+				000000000000000000000080 /* GardenMoments.swift */,
+				000000000000000000000081 /* GardenLedger.swift */,
+				000000000000000000000082 /* GardenMusic.swift */,
+				000000000000000000000083 /* CountAlong.swift */,
+				000000000000000000000084 /* GardenStage.swift */,
+				000000000000000000000085 /* Feel.swift */,
+				000000000000000000000086 /* GardenPlot.swift */,
+				000000000000000000000087 /* MapJourney.swift */,
+				000000000000000000000088 /* GuideToys.swift */,
 				00000000000000000000006A /* Assets.xcassets */,
 				00000000000000000000006B /* PrivacyInfo.xcprivacy */,
 			);
@@ -319,6 +355,18 @@
 				0000000000000000000000DA /* PlaceValue.swift in Sources */,
 				0000000000000000000000DB /* Balance.swift in Sources */,
 				0000000000000000000000DC /* SoundRecipes.swift in Sources */,
+				0000000000000000000000DD /* NumberTones.swift in Sources */,
+				0000000000000000000000DE /* SessionTones.swift in Sources */,
+				0000000000000000000000DF /* GardenScore.swift in Sources */,
+				0000000000000000000000E0 /* GardenMoments.swift in Sources */,
+				0000000000000000000000E1 /* GardenLedger.swift in Sources */,
+				0000000000000000000000E2 /* GardenMusic.swift in Sources */,
+				0000000000000000000000E3 /* CountAlong.swift in Sources */,
+				0000000000000000000000E4 /* GardenStage.swift in Sources */,
+				0000000000000000000000E5 /* Feel.swift in Sources */,
+				0000000000000000000000E6 /* GardenPlot.swift in Sources */,
+				0000000000000000000000E7 /* MapJourney.swift in Sources */,
+				0000000000000000000000E8 /* GuideToys.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -400,7 +448,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = GYAAX4JTDW;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Tallhagen;
@@ -426,7 +474,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = GYAAX4JTDW;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Tallhagen;
@@ -452,7 +500,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.1;
@@ -472,7 +520,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.1;
@@ -491,7 +539,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.1;
@@ -509,7 +557,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.1;

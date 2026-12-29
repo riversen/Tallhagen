@@ -18,8 +18,9 @@ Tallhagen is the simplest case, no encryption of any kind:
 | Cryptographic frameworks | None. No CryptoKit, CommonCrypto, Security framework or Keychain use. |
 | Network | None. No URL loading, sockets, web views or URLs; the app never connects to anything, so it never negotiates TLS. |
 | Third-party libraries | None. No Swift packages, no package managers, no vendored code. The only imports are SwiftUI, Foundation, UIKit and AVFoundation. |
-| Stored data | Four plain values in UserDefaults. The app never writes files and applies no encryption of its own. (iPadOS encrypts the device's storage by itself; that is operating-system protection, not encryption the app uses, and it does not change the answer.) |
+| Stored data | Five plain values in UserDefaults. The app never writes files and applies no encryption of its own. (iPadOS encrypts the device's storage by itself; that is operating-system protection, not encryption the app uses, and it does not change the answer.) |
 | Speech | Apple's on-device speech synthesis. No audio leaves the device; nothing is encrypted or decrypted. |
+| Sounds and music | Sound effects, count notes and music are computed in the app's own code and played on the device. The app ships no sound file, writes none and never uses the microphone. |
 
 So nothing in the app uses, accesses, contains, implements or incorporates encryption in the sense of Apple's export compliance overview.
 

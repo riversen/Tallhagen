@@ -1,7 +1,9 @@
 import SwiftUI
 
 // The four activity screens. Mathematical rules live in MathLogic.swift and the state
-// transitions in GameSessions.swift; these views add layout, animation, haptics and speech.
+// transitions in GameSessions.swift; these views add layout, animation, haptics, sound cues and speech.
+// What a step or a solution sounds like comes from SessionTones, and GameFeedback and the window's
+// stage play it: no view here plays a note, starts a celebration or stops a count itself.
 
 // MARK: - Bygg tallet
 
@@ -10,15 +12,30 @@ struct BuildGameView: View {
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.challengeHost) private var challenge
+    @Environment(\.gardenStage) private var stage
 
     @State private var session: BuildSession
     @State private var isDropTargeted = false
+    /// The piece that the last placing action added, until a piece is taken back or a new puzzle comes.
+    /// Only its chip lands: no chip may squash merely because it has become the newest.
+    @State private var landedPiece: UUID?
+    /// Rises with every placed piece, so the landing plays once for each.
+    @State private var landings = 0
+    /// True when the last piece was dragged and let go, false when it was tapped into place.
+    @State private var wasDropped = false
     /// A map node pins its range; free play follows the stored level.
     private let fixedLevel: LearningLevel?
 
     init(level: LearningLevel? = nil) {
         fixedLevel = level
         _session = State(initialValue: BuildSession(level: level ?? .stored()))
+    }
+
+    /// The colour of the piece laid as number `index` once the puzzle is solved: its chip and its part of
+    /// the target share it, so the child sees which part of the target is which piece.
+    static func pieceTint(_ index: Int) -> Color {
+        let tints = [GardenStyle.teal, GardenStyle.orange, GardenStyle.blue, GardenStyle.purple]
+        return tints[index % tints.count]
     }
 
     var body: some View {
@@ -112,7 +129,7 @@ struct BuildGameView: View {
                     .accessibilityLabel("Måltallet er \(session.target)")
                     .accessibilityIdentifier("build.target")
 
-                BeadGroup(count: session.target, tint: GardenStyle.purple, diameter: 17, maxColumns: session.level.dotColumns)
+                targetDots
 
                 Divider().padding(.vertical, 8)
 
@@ -122,6 +139,8 @@ struct BuildGameView: View {
                     .foregroundStyle(GardenStyle.ink)
                     .contentTransition(.numericText())
                     .accessibilityIdentifier("build.currentTotal")
+                    .solvedPop()
+                    .popsWhenCounted("build.target", isActive: session.isSolved)
 
                 selectedArea
             }
@@ -131,11 +150,36 @@ struct BuildGameView: View {
             RoundedRectangle(cornerRadius: 28)
                 .strokeBorder(isDropTargeted ? GardenStyle.teal : .clear, lineWidth: 5)
         }
+        .solvedGlow(tint: GardenStyle.teal, cornerRadius: 28)
         .dropDestination(for: String.self) { items, _ in
             guard let idString = items.first else { return false }
             return drop(idString)
         } isTargeted: { isTargeted in
             isDropTargeted = isTargeted && !session.isSolved
+        }
+    }
+
+    /// The target as dots. A tap counts them and leaves the puzzle as it is. Once solved the same dots
+    /// show the pieces, in the order they were laid and in the colours of their chips.
+    private var targetDots: some View {
+        CountedFrame("build.target", tap: .always, plan: {
+            session.isSolved
+                ? SessionTones.build(before: session, after: session, outcome: .solved)
+                : SessionTones.given(build: session)
+        }) { light in
+            BeadGroup(
+                segments: session.isSolved ? pieceSegments : [.init(count: session.target, tint: GardenStyle.purple)],
+                diameter: 17,
+                maxColumns: session.level.dotColumns,
+                lighting: light
+            )
+        }
+        .accessibilityIdentifier("build.targetDots")
+    }
+
+    private var pieceSegments: [BeadGroup.Segment] {
+        session.selected.enumerated().map { index, piece in
+            .init(count: piece.value, tint: Self.pieceTint(index))
         }
     }
 
@@ -161,6 +205,10 @@ struct BuildGameView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     chipRow
                 }
+                // The scroll view is exactly as tall as a chip and would cut off a chip that hops. The mask
+                // opens it upwards and downwards only: chips that do not fit still end at its sides.
+                .scrollClipDisabled()
+                .mask { Rectangle().padding(.vertical, -24) }
             }
             .frame(minHeight: answerAreaHeight)
         }
@@ -175,6 +223,7 @@ struct BuildGameView: View {
                         .foregroundStyle(GardenStyle.muted)
                         .accessibilityHidden(true)
                 }
+                let tint = session.isSolved ? Self.pieceTint(index) : GardenStyle.teal
                 Button {
                     remove(piece)
                 } label: {
@@ -182,18 +231,21 @@ struct BuildGameView: View {
                         Text("\(piece.value)")
                             .font(.display(26))
                             .foregroundStyle(GardenStyle.ink)
-                        BeadGroup(count: piece.value, tint: GardenStyle.teal, diameter: 7, maxColumns: session.level.dotColumns)
+                        BeadGroup(count: piece.value, tint: tint, diameter: 7, maxColumns: session.level.dotColumns)
                     }
                     .frame(minWidth: 60, minHeight: 54)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 6)
-                    .background(GardenStyle.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
+                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 }
                 .buttonStyle(BouncyButtonStyle())
                 .disabled(session.isSolved)
                 .accessibilityLabel("Valgt brikke \(piece.value)")
                 .accessibilityHint("Trykk for å ta brikken tilbake")
                 .accessibilityIdentifier("build.selected.\(piece.value)")
+                .landing(trigger: piece.id == landedPiece ? landings : 0, momentum: wasDropped)
+                // From the third chip on they hop together, so that the last hop ends with the celebration.
+                .solvedHop(order: min(index, 2))
             }
         }
     }
@@ -231,36 +283,60 @@ struct BuildGameView: View {
     }
 
     private func choose(_ piece: NumberPiece) {
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
-            session.choose(piece)
+            let outcome = session.choose(piece)
+            markLanding(of: piece.id, dropped: false, after: outcome)
+            return outcome
         }
-        respond(to: outcome)
+        respond(to: outcome, before: before)
     }
 
     private func drop(_ idString: String) -> Bool {
         guard let id = UUID(uuidString: idString) else { return false }
+        let before = session
         let outcome = withAnimation(Motion.spring(reduceMotion)) {
-            session.choose(pieceID: id)
+            let outcome = session.choose(pieceID: id)
+            markLanding(of: id, dropped: true, after: outcome)
+            return outcome
         }
-        respond(to: outcome)
+        respond(to: outcome, before: before)
         return outcome == .progress || outcome == .solved
     }
 
+    /// Names the piece that was just placed as the one that lands. A refused piece changes nothing.
+    private func markLanding(of id: UUID, dropped: Bool, after outcome: AnswerOutcome) {
+        guard outcome == .progress || outcome == .solved else { return }
+        landedPiece = id
+        landings += 1
+        wasDropped = dropped
+    }
+
     private func remove(_ piece: NumberPiece) {
+        let before = session
         let removed = withAnimation(Motion.spring(reduceMotion)) {
-            session.remove(piece)
+            landedPiece = nil
+            return session.remove(piece)
         }
         if removed {
             // Spoken like any other step, so the remaining amount never goes stale aloud.
-            GameFeedback.react(to: .progress, feedback: session.feedback, voiceEnabled: voice)
+            GameFeedback.react(
+                to: .progress,
+                feedback: session.feedback,
+                voiceEnabled: voice,
+                tones: SessionTones.build(before: before, after: session, outcome: .progress),
+                stage: stage
+            )
         }
     }
 
     private func clearSelection() {
         withAnimation(Motion.spring(reduceMotion)) {
             session.clearSelection()
+            landedPiece = nil
         }
-        GameFeedback.react(to: .progress, feedback: "Alle brikkene er tatt tilbake.", voiceEnabled: voice)
+        // Several pieces that go at once are no single quantity, so this step keeps the tick.
+        GameFeedback.react(to: .progress, feedback: "Alle brikkene er tatt tilbake.", voiceEnabled: voice, stage: stage)
     }
 
     private func showHint() {
@@ -282,16 +358,24 @@ struct BuildGameView: View {
     private func startNewPuzzle() {
         withAnimation(Motion.quick(reduceMotion)) {
             session = BuildSession(level: fixedLevel ?? .stored())
+            landedPiece = nil
         }
         speakPromptIfEnabled()
     }
 
-    private func respond(to outcome: AnswerOutcome) {
+    /// The stage reads the stored total and the map task's leaves, so both are brought up to date first.
+    private func respond(to outcome: AnswerOutcome, before: BuildSession) {
         if outcome == .solved {
             solvedTotal += 1
         }
         challenge?.report(outcome)
-        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice)
+        GameFeedback.react(
+            to: outcome,
+            feedback: session.feedback,
+            voiceEnabled: voice,
+            tones: SessionTones.build(before: before, after: session, outcome: outcome),
+            stage: stage
+        )
     }
 }
 
@@ -302,6 +386,7 @@ struct PairGameView: View {
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.challengeHost) private var challenge
+    @Environment(\.gardenStage) private var stage
 
     @State private var session: PairSession
     private let fixedLevel: LearningLevel?
@@ -330,6 +415,7 @@ struct PairGameView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            .solvedGlow(tint: GardenStyle.orange, cornerRadius: 28)
 
             Text("Velg riktig tall")
                 .font(.garden(.title2, weight: .heavy))
@@ -394,6 +480,10 @@ struct PairGameView: View {
             equationNumber("\(session.given)", tint: GardenStyle.orange)
             equationSign("+")
             equationNumber(session.isSolved ? "\(session.answer)" : "?", tint: GardenStyle.teal)
+                // One beat after the solve: until then the question mark is still turning into the number,
+                // and that change would hide the pop.
+                .solvedPop(order: 1)
+                .popsWhenCounted("pair.frame", isActive: session.isSolved)
             equationSign("=")
             equationNumber("\(session.target)", tint: GardenStyle.purple)
         }
@@ -402,33 +492,46 @@ struct PairGameView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(session.spokenEquation)
         .accessibilityIdentifier("pair.equation")
+        .countAction("pair.frame") {
+            session.isSolved ? SessionTones.pair(after: session, outcome: .solved) : nil
+        }
     }
 
+    /// A tap counts the given dots, never the empty slots: how many those are is the question. Once solved
+    /// it counts on from the given dots through the answer's.
     private var beads: some View {
-        VStack(spacing: 10) {
-            if session.isSolved {
-                BeadGroup(
-                    segments: [
-                        .init(count: session.given, tint: GardenStyle.orange),
-                        .init(count: session.answer, tint: GardenStyle.teal),
-                    ],
-                    diameter: 18,
-                    maxColumns: session.level.dotColumns
-                )
-                Text("\(session.given) og \(session.answer) er \(session.target) til sammen.")
-                    .font(.garden(.subheadline, weight: .semibold))
-                    .foregroundStyle(GardenStyle.muted)
-            } else {
-                BeadGroup(
-                    count: session.given,
-                    tint: GardenStyle.orange,
-                    diameter: 18,
-                    maxColumns: session.level.dotColumns,
-                    placeholders: session.answer
-                )
-                Text("Tell de tomme plassene.")
-                    .font(.garden(.subheadline, weight: .semibold))
-                    .foregroundStyle(GardenStyle.muted)
+        CountedFrame("pair.frame", tap: .always, plan: {
+            session.isSolved
+                ? SessionTones.pair(after: session, outcome: .solved)
+                : SessionTones.given(pair: session)
+        }) { light in
+            VStack(spacing: 10) {
+                if session.isSolved {
+                    BeadGroup(
+                        segments: [
+                            .init(count: session.given, tint: GardenStyle.orange),
+                            .init(count: session.answer, tint: GardenStyle.teal),
+                        ],
+                        diameter: 18,
+                        maxColumns: session.level.dotColumns,
+                        lighting: light
+                    )
+                    Text("\(session.given) og \(session.answer) er \(session.target) til sammen.")
+                        .font(.garden(.subheadline, weight: .semibold))
+                        .foregroundStyle(GardenStyle.muted)
+                } else {
+                    BeadGroup(
+                        count: session.given,
+                        tint: GardenStyle.orange,
+                        diameter: 18,
+                        maxColumns: session.level.dotColumns,
+                        placeholders: session.answer,
+                        lighting: light
+                    )
+                    Text("Tell de tomme plassene.")
+                        .font(.garden(.subheadline, weight: .semibold))
+                        .foregroundStyle(GardenStyle.muted)
+                }
             }
         }
     }
@@ -463,7 +566,13 @@ struct PairGameView: View {
             solvedTotal += 1
         }
         challenge?.report(outcome)
-        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice)
+        GameFeedback.react(
+            to: outcome,
+            feedback: session.feedback,
+            voiceEnabled: voice,
+            tones: SessionTones.pair(after: session, outcome: outcome),
+            stage: stage
+        )
     }
 
     private func startNewPuzzle() {
@@ -481,6 +590,7 @@ struct SplitGameView: View {
     @AppStorage(StorageKey.solvedTotal) private var solvedTotal = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.challengeHost) private var challenge
+    @Environment(\.gardenStage) private var stage
 
     @State private var session: SplitSession
     private let fixedLevel: LearningLevel?
@@ -514,22 +624,22 @@ struct SplitGameView: View {
 
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 18) {
-                            splitGroup(number: session.left, tint: GardenStyle.teal, title: "Venstre", identifier: "split.left")
+                            splitGroup(isLeft: true, number: session.left, tint: GardenStyle.teal, title: "Venstre", identifier: "split.left")
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(GardenStyle.muted)
                                 .padding(.top, 56)
                                 .accessibilityHidden(true)
-                            splitGroup(number: session.right, tint: GardenStyle.orange, title: "Høyre", identifier: "split.right")
+                            splitGroup(isLeft: false, number: session.right, tint: GardenStyle.orange, title: "Høyre", identifier: "split.right")
                         }
                         .frame(minWidth: 2 * (BeadGroup.width(forCount: session.level.dotColumns, diameter: 17, maxColumns: session.level.dotColumns) + 48) + 60)
                         VStack(spacing: 14) {
-                            splitGroup(number: session.left, tint: GardenStyle.teal, title: "Venstre", identifier: "split.left")
+                            splitGroup(isLeft: true, number: session.left, tint: GardenStyle.teal, title: "Venstre", identifier: "split.left")
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(GardenStyle.muted)
                                 .accessibilityHidden(true)
-                            splitGroup(number: session.right, tint: GardenStyle.orange, title: "Høyre", identifier: "split.right")
+                            splitGroup(isLeft: false, number: session.right, tint: GardenStyle.orange, title: "Høyre", identifier: "split.right")
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -541,6 +651,10 @@ struct SplitGameView: View {
                         .contentTransition(.numericText())
                         .accessibilityLabel("\(session.left) pluss \(session.right) er \(session.total)")
                         .accessibilityIdentifier("split.equation")
+                        .countAction("split.left") {
+                            session.isSolved ? SessionTones.splitSolved(session) : nil
+                        }
+                        .solvedPop(order: 2, scale: 1.12)
 
                     Slider(
                         value: Binding(
@@ -582,6 +696,7 @@ struct SplitGameView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            .solvedGlow(tint: GardenStyle.purple, cornerRadius: 28)
 
             if let feedback = session.feedback {
                 StatusMessage(text: feedback, isSuccess: session.isSolved)
@@ -618,7 +733,14 @@ struct SplitGameView: View {
         .onAppear(perform: speakPromptIfEnabled)
     }
 
-    private func splitGroup(number: Int, tint: Color, title: String, identifier: String) -> some View {
+    /// What a tap on a group counts: that group as the child has set it, and once solved the solution again,
+    /// left group first.
+    private func groupPlan(isLeft: Bool) -> TonePlan {
+        session.isSolved ? SessionTones.splitSolved(session) : SessionTones.given(split: session, left: isLeft)
+    }
+
+    /// `identifier` names the number for the tests and is also the track its dots are counted on.
+    private func splitGroup(isLeft: Bool, number: Int, tint: Color, title: String, identifier: String) -> some View {
         VStack(spacing: 14) {
             Text(title)
                 .font(.garden(.body, weight: .bold))
@@ -632,13 +754,18 @@ struct SplitGameView: View {
                 .contentTransition(.numericText())
                 .accessibilityLabel("\(title): \(GameCopy.dots(number))")
                 .accessibilityIdentifier(identifier)
+                // The dots are hidden from VoiceOver, so their action sits on the number.
+                .countAction(identifier) { groupPlan(isLeft: isLeft) }
+                .popsWhenCounted(identifier)
 
-            BeadGroup(count: number, tint: tint, diameter: 17, maxColumns: session.level.dotColumns)
-                .frame(
-                    minHeight: BeadGroup.height(forCount: session.total - 1, diameter: 17, maxColumns: session.level.dotColumns),
-                    alignment: .top
-                )
-                .accessibilityHidden(true)
+            CountedFrame(identifier, tap: .always, plan: { groupPlan(isLeft: isLeft) }) { light in
+                BeadGroup(count: number, tint: tint, diameter: 17, maxColumns: session.level.dotColumns, lighting: light)
+                    .frame(
+                        minHeight: BeadGroup.height(forCount: session.total - 1, diameter: 17, maxColumns: session.level.dotColumns),
+                        alignment: .top
+                    )
+            }
+            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 18)
@@ -647,19 +774,21 @@ struct SplitGameView: View {
 
     private func setLeft(_ value: Int) {
         guard value != session.left else { return }
+        let before = session
         withAnimation(Motion.quick(reduceMotion)) {
             session.setLeft(value)
         }
-        // One tick per step of the slider, like a notch; a fast drag is thinned out.
-        SoundCuePlayer.shared.play(.tick, enabled: voice)
+        // One note per step of the slider, like a notch on a scale; a fast drag is thinned out.
+        GameFeedback.step(SessionTones.splitStep(before: before, after: session), voiceEnabled: voice, stage: stage)
     }
 
     private func adjust(_ change: (inout SplitSession) -> Void) {
+        let before = session
         withAnimation(Motion.quick(reduceMotion)) {
             change(&session)
         }
         TouchFeedback.light()
-        SoundCuePlayer.shared.play(.tick, enabled: voice)
+        GameFeedback.step(SessionTones.splitStep(before: before, after: session), voiceEnabled: voice, stage: stage)
         // The amount lives in another element, so VoiceOver users hear the result here.
         VoiceOverAnnouncer.announce(session.spokenState)
     }
@@ -680,7 +809,13 @@ struct SplitGameView: View {
             solvedTotal += 1
         }
         challenge?.report(outcome)
-        GameFeedback.react(to: outcome, feedback: session.feedback, voiceEnabled: voice)
+        GameFeedback.react(
+            to: outcome,
+            feedback: session.feedback,
+            voiceEnabled: voice,
+            tones: outcome == .solved ? SessionTones.splitSolved(session) : nil,
+            stage: stage
+        )
     }
 
     private func startNewPuzzle() {
@@ -697,8 +832,11 @@ struct WorkshopView: View {
     @AppStorage(StorageKey.learningLevel) private var storedLevel = LearningLevel.fallback.rawValue
     @AppStorage(StorageKey.speakNorwegian) private var voice = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.gardenStage) private var stage
 
     @State private var session = WorkshopSession(level: .stored())
+    /// The width of the longer of the two button labels under the sum, at the reader's text size.
+    @ScaledMetric(relativeTo: .title3) private var speakLabelWidth: CGFloat = 236
 
     var body: some View {
         GameScaffold(
@@ -708,7 +846,8 @@ struct WorkshopView: View {
             creature: .hedgehog,
             // A tiny, reward-free nod when the biggest total is reached; it sniffs on every change.
             mood: session.total == session.maximum ? .happy : .idle,
-            progress: Double(session.total) / Double(max(session.maximum, 1))
+            progress: Double(session.total) / Double(max(session.maximum, 1)),
+            rewardFree: true
         ) {
             // Two columns where they fit (every full-screen iPad), stacked at compact widths.
             ViewThatFits(in: .horizontal) {
@@ -737,32 +876,37 @@ struct WorkshopView: View {
                         .accessibilityLabel(session.spokenEquation)
                         .accessibilityIdentifier("workshop.equation")
 
-                    BeadGroup(
-                        segments: [
-                            .init(count: session.first, tint: GardenStyle.teal),
-                            .init(count: session.second, tint: GardenStyle.orange),
-                        ],
-                        diameter: 18,
-                        maxColumns: session.dotColumns
-                    )
-                    .frame(
-                        minHeight: BeadGroup.height(forCount: session.maximum, diameter: 18, maxColumns: session.dotColumns),
-                        alignment: .top
-                    )
+                    CountedFrame("workshop.total", tap: .always, plan: { SessionTones.given(workshop: session, part: 2) }) { light in
+                        BeadGroup(
+                            segments: [
+                                .init(count: session.first, tint: GardenStyle.teal),
+                                .init(count: session.second, tint: GardenStyle.orange),
+                            ],
+                            diameter: 18,
+                            maxColumns: session.dotColumns,
+                            lighting: light
+                        )
+                        .frame(
+                            minHeight: BeadGroup.height(forCount: session.maximum, diameter: 18, maxColumns: session.dotColumns),
+                            alignment: .top
+                        )
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
 
-            BigActionButton(
-                label: "Les opp regnestykket",
-                symbol: "speaker.wave.2.fill",
-                tint: GardenStyle.blue,
-                identifier: "workshop.speak",
-                hint: "Leser regnestykket høyt på norsk"
-            ) {
-                // Explicit request from the child: speaks even when automatic feedback is off
-                // and even while VoiceOver is running.
-                NorwegianVoice.shared.say(session.spokenEquation, enabled: true, deferToVoiceOver: false)
+            // One row where it fits, so the second button takes no height of its own at regular widths. The two
+            // share the row equally, so it fits only when the longer label has room in its half.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    speakButton
+                    playButton
+                }
+                .frame(minWidth: 2 * (speakLabelWidth + 24) + 14)
+                VStack(spacing: 12) {
+                    speakButton
+                    playButton
+                }
             }
 
             Text(GameCopy.workshopInstruction(maximum: session.maximum))
@@ -778,6 +922,34 @@ struct WorkshopView: View {
         .onChange(of: storedLevel, applyStoredLevel)
     }
 
+    private var speakButton: some View {
+        BigActionButton(
+            label: "Les opp regnestykket",
+            symbol: "speaker.wave.2.fill",
+            tint: GardenStyle.blue,
+            identifier: "workshop.speak",
+            hint: "Leser regnestykket høyt på norsk"
+        ) {
+            // Explicit request from the child: speaks even when automatic feedback is off
+            // and even while VoiceOver is running.
+            NorwegianVoice.shared.say(session.spokenEquation, enabled: true, deferToVoiceOver: false)
+        }
+    }
+
+    /// Counts the whole sum on the total frame, the two numbers in two voices. With sound off the dots count
+    /// themselves in silence. A tool like the reading beside it: nothing is celebrated afterwards.
+    private var playButton: some View {
+        BigActionButton(
+            label: "Spill regnestykket",
+            symbol: "music.note",
+            tint: GardenStyle.blue,
+            identifier: "workshop.play",
+            hint: "Spiller regnestykket som toner"
+        ) {
+            stage?.counter.run(SessionTones.workshopSum(session), start: .now, soundOn: voice, automatic: false)
+        }
+    }
+
     @ViewBuilder
     private var workshopGroups: some View {
         WorkshopGroup(
@@ -790,6 +962,7 @@ struct WorkshopView: View {
             canDecrease: session.canDecreaseFirst,
             canIncrease: session.canIncrease,
             identifierPrefix: "workshop.first",
+            plan: { SessionTones.given(workshop: session, part: 0) },
             onDecrease: { change { $0.decreaseFirst() } },
             onIncrease: { change { $0.increaseFirst() } }
         )
@@ -804,17 +977,19 @@ struct WorkshopView: View {
             canDecrease: session.canDecreaseSecond,
             canIncrease: session.canIncrease,
             identifierPrefix: "workshop.second",
+            plan: { SessionTones.given(workshop: session, part: 1) },
             onDecrease: { change { $0.decreaseSecond() } },
             onIncrease: { change { $0.increaseSecond() } }
         )
     }
 
     private func change(_ mutation: (inout WorkshopSession) -> Void) {
+        let before = session
         withAnimation(Motion.quick(reduceMotion)) {
             mutation(&session)
         }
         TouchFeedback.light()
-        SoundCuePlayer.shared.play(.tick, enabled: voice)
+        GameFeedback.step(SessionTones.workshopStep(before: before, after: session), voiceEnabled: voice, stage: stage)
         VoiceOverAnnouncer.announce(session.spokenEquation)
     }
 
@@ -837,7 +1012,10 @@ private struct WorkshopGroup: View {
     let tint: Color
     let canDecrease: Bool
     let canIncrease: Bool
+    /// Names the group's elements for the tests and is also the track its dots are counted on.
     let identifierPrefix: String
+    /// What a tap on the dots counts: this group.
+    let plan: () -> TonePlan
     let onDecrease: () -> Void
     let onIncrease: () -> Void
 
@@ -856,10 +1034,14 @@ private struct WorkshopGroup: View {
                     .contentTransition(.numericText())
                     .accessibilityLabel("\(name): \(GameCopy.dots(number))")
                     .accessibilityIdentifier("\(identifierPrefix).value")
+                    // The dots are hidden from VoiceOver, so their action sits on the number.
+                    .countAction(identifierPrefix, plan: plan)
 
-                BeadGroup(count: number, tint: tint, diameter: 18, maxColumns: columns)
-                    .frame(minHeight: BeadGroup.height(forCount: largestNumber, diameter: 18, maxColumns: columns), alignment: .top)
-                    .accessibilityHidden(true)
+                CountedFrame(identifierPrefix, tap: .always, plan: plan) { light in
+                    BeadGroup(count: number, tint: tint, diameter: 18, maxColumns: columns, lighting: light)
+                        .frame(minHeight: BeadGroup.height(forCount: largestNumber, diameter: 18, maxColumns: columns), alignment: .top)
+                }
+                .accessibilityHidden(true)
 
                 HStack(spacing: 15) {
                     StepButton(
@@ -881,6 +1063,60 @@ private struct WorkshopGroup: View {
                 }
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// MARK: - Counted numerals
+
+private extension View {
+    /// Lets a numeral pop once when a count on `track` has come to its end.
+    ///
+    /// A numeral that names the solution passes `isActive` only while its puzzle is solved: a tap on the given
+    /// dots counts on the same track and must not point at a number the child has yet to find.
+    func popsWhenCounted(_ track: String, isActive: Bool = true) -> some View {
+        modifier(CountedNumeral(track: track, isActive: isActive))
+    }
+}
+
+private struct CountedNumeral: ViewModifier {
+    let track: String
+    let isActive: Bool
+    @Environment(\.gardenStage) private var stage
+
+    func body(content: Content) -> some View {
+        if let stage {
+            PoppingNumeral(counter: stage.counter, track: track, isActive: isActive, numeral: content)
+        } else {
+            content
+        }
+    }
+}
+
+/// The part that watches the count, so that a step draws the numeral again and nothing around it.
+private struct PoppingNumeral<Numeral: View>: View {
+    @ObservedObject var counter: CountAlong
+    let track: String
+    let isActive: Bool
+    let numeral: Numeral
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var size: CGFloat = 1
+
+    var body: some View {
+        numeral
+            .scaleEffect(isActive ? size : 1)
+            // The number of counts that have ended on the track: it only rises.
+            .onChange(of: counter.pops[track]) { pop() }
+    }
+
+    /// Up in 0.07 s and back on the pop spring. When calm nothing swells.
+    private func pop() {
+        let calm = reduceMotion || GardenStage.isFrozen
+        guard isActive, !calm else { return }
+        withAnimation(.easeOut(duration: 0.07)) {
+            size = 1.15
+        } completion: {
+            withAnimation(Feel.pop(calm)) { size = 1 }
         }
     }
 }

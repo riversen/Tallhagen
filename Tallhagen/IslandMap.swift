@@ -6,7 +6,12 @@ import SwiftUI
 // once open, and the earned stars underneath once complete. Stepping-stone paths join the
 // nodes and the islands. The map is textless apart from the island names on their signs and
 // the title; every node is spoken through its accessibility label and the narration. Content
-// and unlock rules live in MathLogic.swift (`IslandMap`, `MapProgress`).
+// and unlock rules live in MathLogic.swift (`IslandMap`, `MapProgress`), the places of the stones
+// and of the guide in GardenLedger.swift (`MapStops`).
+//
+// The map remembers what it last showed. When the child comes back from a task, what was gained is
+// replayed on top of a map that already shows its final state (MapJourney.swift); this file keeps
+// the time of what the map itself moves: the opened number, the guide's trick, the island's bloom.
 
 /// Navigation value for the map itself (nodes navigate by `MapNode`).
 enum MapRoute: Hashable {
@@ -18,7 +23,38 @@ struct IslandMapView: View {
     @AppStorage(StorageKey.speakNorwegian) private var voice = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.gardenStage) private var stage
     @ObservedObject private var narrator = NorwegianVoice.shared
+
+    /// True once the welcome has been read in this visit to the map; later appearances name only the next stone.
+    /// With sound off, or while VoiceOver runs, nothing is read, and the welcome keeps its turn.
+    @State private var hasNarrated = false
+    /// The progress that the map last showed; nil until it has appeared once. It lives in memory only, so
+    /// nothing is replayed at the first appearance of a visit.
+    @State private var seenProgress: MapProgress?
+    /// What was gained since then, for the overlay that draws it, and the token that starts it.
+    @State private var replay: MapReplayScript?
+    @State private var replayToken = 0
+    /// The moments of a replay that the map's own views answer; cancelled when the map is left or covered.
+    @State private var timetable: Task<Void, Never>?
+    /// What the timetable raises: the pop of a stone's number by stone, the guide's trick by island, and the bloom.
+    /// The counts only ever rise, because a view plays for every change of its own.
+    @State private var numberPops: [String: Int] = [:]
+    @State private var guideTricks: [String: Int] = [:]
+    @State private var bloomToken = 0
+    /// How many flying stars have reached the total: its star bounces for each.
+    @State private var landings = 0
+    /// The stage's epoch while the map holds it.
+    @State private var stageEpoch = 0
+    /// How far the row of islands is scrolled, so that the map does not move on by itself under a child who has
+    /// moved it. Never read while drawing: the map is not drawn again when it is scrolled.
+    @State private var rowOffset: CGFloat = 0
+    /// True while the row glides from a finished island to the next one.
+    @State private var rowGlides = false
+    /// How long an island that has just been finished stays in the middle after its bloom has begun, in seconds.
+    private static let bloomShown = 1.4
 
     private let map = IslandMap.standard
 
@@ -29,7 +65,7 @@ struct IslandMapView: View {
     /// island (about 70 pt, 58 in the compact width class) and never overlap.
     private func width(of island: Island) -> CGFloat {
         let pitch: CGFloat = horizontalSizeClass == .compact ? 58 : 70
-        return max(islandWidth, CGFloat(max(island.nodes.count - 1, 1)) * pitch / IslandView.spanFraction)
+        return max(islandWidth, CGFloat(max(island.nodes.count - 1, 1)) * pitch / CGFloat(MapStops.spanFraction))
     }
 
     var body: some View {
@@ -57,7 +93,11 @@ struct IslandMapView: View {
                                     isFirst: island.id == map.islands.first?.id,
                                     isLast: island.id == map.islands.last?.id,
                                     width: width(of: island),
-                                    narratedNodeID: narratedNodeID
+                                    narratedNodeID: narratedNodeID,
+                                    guideWalks: horizontalSizeClass == .regular,
+                                    guideTrick: guideTricks[island.id, default: 0],
+                                    bloomToken: bloomToken,
+                                    numberPops: numberPops
                                 )
                                 .id(island.id)
                             }
@@ -68,26 +108,149 @@ struct IslandMapView: View {
                             PondBand()
                                 .padding(.horizontal, 10)
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minX } action: { rowOffset = $0 }
                     }
                     .onAppear {
-                        if let next = progress.nextNode(in: map), let island = map.island(containing: next) {
+                        // Before the map takes its new progress as seen: an island that was finished just now is
+                        // held in the middle, where the child sees it bloom.
+                        if let seen = seenProgress, !GardenStage.isFrozen,
+                           let bloomed = MapReplayScript.make(from: seen, to: progress, in: map)?.bloomIslandID {
+                            scroller.scrollTo(bloomed, anchor: .center)
+                        } else if let island = nextIsland {
                             scroller.scrollTo(island.id, anchor: .center)
                         }
                     }
+                    // The lightest tap would stop the glide for good, half way to the next island. A stone still
+                    // takes its tap meanwhile.
+                    .scrollDisabled(rowGlides)
+                    .task(id: replayToken) { await moveOnAfterBloom(scroller) }
                 }
 
                 Spacer(minLength: 0)
             }
         }
+        .overlayPreferenceValue(MapAnchorKey.self) { anchors in
+            MapJourneyOverlay(script: replay, token: replayToken, anchors: anchors) { landings += 1 }
+        }
         .footerClearance()
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { narrate(enabled: voice) }
+        .onAppear { arrive() }
+        .onDisappear {
+            endTimetable()
+            stage?.reset(ifEpoch: stageEpoch)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Away from the app the replay is over, as it is for the overlay that draws it.
+            if phase == .background { endTimetable() }
+        }
+    }
+
+    /// The map is in front, for the first time in a visit or again after a task: it takes the stage and the
+    /// music, replays what was gained since it was last seen, and speaks. The welcome is read once per visit only,
+    /// because the island's song never starts under a sentence and would otherwise hardly be heard.
+    private func arrive() {
+        // Before anything starts: the leaving screen's reset can no longer touch it.
+        let epoch = stage?.claim()
+        stageEpoch = epoch ?? 0
+        endTimetable()
+
+        let current = progress
+        // The song of the island the child is sent to; with everything finished, the last island's.
+        if let island = current.nextNode(in: map).flatMap({ map.island(containing: $0) }) ?? map.islands.last {
+            let song = GardenSong.forIsland(id: island.id)
+            GardenMusic.shared.enter(.map(song))
+            GardenMusic.shared.prepare(guide: song)
+        }
+
+        var script: MapReplayScript?
+        if let seen = seenProgress, !GardenStage.isFrozen {
+            script = MapReplayScript.make(from: seen, to: current, in: map)
+        }
+        seenProgress = current
+        replay = script
+        if let script {
+            replayToken += 1
+            stage?.note("replay")
+            follow(script, epoch: epoch)
+        }
+
+        if hasNarrated {
+            // The stone is named as its padlock opens, or at once when none does.
+            NorwegianVoice.shared.narrate(intro: nil, items: nextStone, enabled: voice, after: script?.nameAt ?? 0)
+        } else {
+            // Like the stone's name, a welcome that comes with a replay waits for the padlock.
+            hasNarrated = voice && !UIAccessibility.isVoiceOverRunning
+            narrate(enabled: voice, after: script?.nameAt ?? 0)
+        }
+    }
+
+    /// Raises the map's tokens at the script's times: the opened stone's number pops as its padlock rises, the
+    /// guide does a trick at its new stop, and a finished island blooms with a wave in the grass. The flying
+    /// stars, the padlock and every sound of the replay are the overlay's.
+    private func follow(_ script: MapReplayScript, epoch: Int?) {
+        var moments: [(time: Double, act: () -> Void)] = []
+        if let nodeID = script.unlockedNodeID, let time = script.unlockAt {
+            moments.append((time: time, act: { numberPops[nodeID, default: 0] += 1 }))
+        }
+        if let islandID = script.trickIslandID, let time = script.trickAt {
+            moments.append((time: time, act: { guideTricks[islandID, default: 0] += 1 }))
+        }
+        if let time = script.bloomAt {
+            moments.append((time: time, act: {
+                bloomToken += 1
+                stage?.islandBloomed()
+            }))
+        }
+        moments.sort { $0.time < $1.time }
+
+        let origin = Date()
+        timetable = Task { @MainActor in
+            for moment in moments {
+                let wait = origin.addingTimeInterval(moment.time).timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(5)) }
+                // The map disappears only about half a second after a tapped stone's task has taken the stage, so
+                // the epoch says sooner than the cancellation that the map is no longer in front.
+                guard !Task.isCancelled, stage?.epoch == epoch else { return }
+                moment.act()
+            }
+        }
+    }
+
+    /// The island of the next open stone; nil with everything finished.
+    private var nextIsland: Island? {
+        progress.nextNode(in: map).flatMap { map.island(containing: $0) }
+    }
+
+    /// Takes the map from an island that has bloomed to the island of the next open stone, unless the child has moved
+    /// the map meanwhile or has left it. After the last island there is nowhere to go.
+    private func moveOnAfterBloom(_ scroller: ScrollViewProxy) async {
+        guard let bloomAt = replay?.bloomAt, let island = nextIsland else { return }
+        let epoch = stage?.epoch
+        // The map stands still from the end of the transition on, and no finger can have reached it before.
+        try? await Task.sleep(for: .seconds(Juice.arrivalLead))
+        let held = rowOffset
+        try? await Task.sleep(for: .seconds(bloomAt + Self.bloomShown - Juice.arrivalLead))
+        guard !Task.isCancelled, stage?.epoch == epoch, abs(rowOffset - held) < 1 else { return }
+        guard !reduceMotion else { return scroller.scrollTo(island.id, anchor: .center) }
+        rowGlides = true
+        defer { rowGlides = false }
+        // The row lets go of the finger first, then it moves.
+        try? await Task.sleep(for: .seconds(0.05))
+        guard !Task.isCancelled, stage?.epoch == epoch else { return }
+        withAnimation(.easeInOut(duration: 0.6)) { scroller.scrollTo(island.id, anchor: .center) }
+        try? await Task.sleep(for: .seconds(0.65))
+    }
+
+    private func endTimetable() {
+        timetable?.cancel()
+        timetable = nil
     }
 
     /// Back, title, the star total and the read-aloud button: one row on a full-screen iPad,
     /// two rows in a narrow window (Slide Over, a third of Split View), so the back button
-    /// never leaves the screen.
+    /// never leaves the screen. Three where large text or a very narrow window would otherwise
+    /// break the star total over several lines.
     private var strip: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 14) {
@@ -108,6 +271,15 @@ struct IslandMapView: View {
                     readButton
                     Spacer(minLength: 0)
                 }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    backButton
+                    title
+                    Spacer(minLength: 0)
+                }
+                starTotal
+                readButton
             }
         }
     }
@@ -149,8 +321,8 @@ struct IslandMapView: View {
                 .monospacedDigit()
                 .contentTransition(.numericText())
         } icon: {
-            Image(systemName: "star.fill")
-                .foregroundStyle(GardenStyle.orange)
+            totalStar
+                .mapAnchor(.total)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 48)
@@ -158,6 +330,18 @@ struct IslandMapView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(GameCopy.stars(progress.totalStars(in: map))) av \(MapProgress.maximumStars(in: map)) mulige")
         .accessibilityIdentifier("map.stars")
+    }
+
+    /// The star of the total: where the replay's stars land, with a bounce for each.
+    @ViewBuilder
+    private var totalStar: some View {
+        let star = Image(systemName: "star.fill")
+            .foregroundStyle(GardenStyle.orange)
+        if reduceMotion {
+            star
+        } else {
+            star.symbolEffect(.bounce, value: landings)
+        }
     }
 
     private var readButton: some View {
@@ -177,13 +361,15 @@ struct IslandMapView: View {
         return String(item.dropFirst("map.node.".count))
     }
 
+    /// The next open node as the narrator names it; empty when every node is complete.
+    private var nextStone: [(id: String, phrase: String)] {
+        guard let next = progress.nextNode(in: map) else { return [] }
+        return [(id: "map.node.\(next.id)", phrase: GameCopy.mapNode(number: next.number, title: next.activity.title))]
+    }
+
     /// "Velkommen til Talløyene…" and then the next open node, which glows while it is named.
-    private func narrate(enabled: Bool) {
-        var items: [(id: String, phrase: String)] = []
-        if let next = progress.nextNode(in: map) {
-            items.append((id: "map.node.\(next.id)", phrase: GameCopy.mapNode(number: next.number, title: next.activity.title)))
-        }
-        NorwegianVoice.shared.narrate(intro: GameCopy.mapIntro, items: items, enabled: enabled)
+    private func narrate(enabled: Bool, after delay: TimeInterval = 0) {
+        NorwegianVoice.shared.narrate(intro: GameCopy.mapIntro, items: nextStone, enabled: enabled, after: delay)
     }
 }
 
@@ -230,19 +416,38 @@ private struct IslandView: View {
     let isLast: Bool
     let width: CGFloat
     let narratedNodeID: String?
+    /// True where the stones stand far enough apart for the guide to stand above one of them.
+    let guideWalks: Bool
+    /// Rises when the guide is to do a trick by itself.
+    let guideTrick: Int
+    /// Rises when an island that has just been finished is to bloom.
+    let bloomToken: Int
+    /// How often each stone's number has popped, by the stone's identifier.
+    let numberPops: [String: Int]
 
-    private let height: CGFloat = 340
-    private static let wave: [CGFloat] = [16, -28, 14, -24]
+    private let height = CGFloat(MapStops.islandHeight)
 
-    /// Share of the island's width that the stones span.
-    static let spanFraction: CGFloat = 0.58
+    private var isFinished: Bool { MapStops.isFinished(island, progress: progress) }
 
     private func nodeCentre(_ index: Int) -> CGPoint {
-        let count = island.nodes.count
-        let startX = width * 0.21
-        let span = width * Self.spanFraction
-        let x = count == 1 ? width / 2 : startX + span * CGFloat(index) / CGFloat(count - 1)
-        return CGPoint(x: x, y: height * 0.58 + Self.wave[index % Self.wave.count])
+        let centre = MapStops.stoneCentre(index: index, count: island.nodes.count, width: Double(width))
+        return CGPoint(x: centre.x, y: centre.y)
+    }
+
+    /// The guide stands above the island's next open stone. It rests by the sign on an island that is not reached
+    /// yet or is finished, and where the stones stand too close together. One view for both places, so that the
+    /// guide keeps its rotation of tricks when it moves.
+    private var guide: some View {
+        let stop = guideWalks ? MapStops.guideStop(for: island, progress: progress, in: map) : nil
+        let centre = stop.map { MapStops.guideCentre(stone: $0, count: island.nodes.count, width: Double(width)) }
+        return ToyCreature(
+            creature: island.guide.creature,
+            mood: .idle,
+            size: centre == nil ? 72 : CGFloat(MapStops.guideSize),
+            toy: true,
+            trickToken: guideTrick
+        )
+        .position(centre.map { CGPoint(x: $0.x, y: $0.y) } ?? CGPoint(x: width * 0.16, y: height * 0.26))
     }
 
     var body: some View {
@@ -268,11 +473,12 @@ private struct IslandView: View {
             .stroke(GardenStyle.sandDeep.opacity(0.75), style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [0.1, 14]))
             .accessibilityHidden(true)
 
-            CreatureView(creature: island.guide.creature, mood: .idle, size: 72)
-                .position(x: width * 0.16, y: height * 0.26)
-
-            IslandSign(island: island)
+            IslandSign(island: island, isFinished: isFinished, bloomToken: bloomToken)
                 .position(x: width * 0.56, y: height * 0.17)
+
+            // Before the stones, so that a stone always wins a tap, and after the sign, because a leap from an
+            // upper stone reaches the sign's lower edge and would pass behind it.
+            guide
 
             ForEach(Array(island.nodes.enumerated()), id: \.element.id) { index, node in
                 MapNodeButton(
@@ -280,7 +486,8 @@ private struct IslandView: View {
                     stars: progress.stars(for: node),
                     isUnlocked: progress.isUnlocked(node, in: map),
                     isNext: progress.nextNode(in: map) == node,
-                    isNarrated: narratedNodeID == node.id
+                    isNarrated: narratedNodeID == node.id,
+                    numberPop: numberPops[node.id, default: 0]
                 )
                 .position(x: nodeCentre(index).x, y: nodeCentre(index).y + 12)
             }
@@ -311,17 +518,32 @@ private struct IslandView: View {
                 .position(x: width * 0.9, y: height * 0.36)
             GardenFlower(tint: GardenStyle.sunGlow, size: 28)
                 .position(x: width * 0.86, y: height * 0.8)
+            IslandBloom(isFinished: isFinished, replayToken: bloomToken, width: width, height: height)
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 }
 
-/// The island's wooden sign: its number in a disc and its name (white on soil, 5.56:1).
+/// The island's wooden sign: its number in a disc and its name (white on soil, 5.56:1). A finished
+/// island has a pennant on it.
 private struct IslandSign: View {
     let island: Island
+    let isFinished: Bool
+    let bloomToken: Int
 
     var body: some View {
+        // The pennant is the board's neighbour and not its overlay: on iPadOS 17.0 the content of an overlay
+        // is told that it appears while a task still covers the map, and the pennant would not be seen to rise.
+        ZStack(alignment: .topTrailing) {
+            board
+            IslandPennant(isFinished: isFinished, replayToken: bloomToken)
+                .frame(height: 0, alignment: .bottom)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var board: some View {
         HStack(spacing: 10) {
             Text("\(island.number)")
                 .font(.display(18))
@@ -340,7 +562,6 @@ private struct IslandSign: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(GardenStyle.soilDeep, lineWidth: 2)
         }
-        .accessibilityHidden(true)
     }
 }
 
@@ -352,6 +573,8 @@ private struct MapNodeButton: View {
     let isUnlocked: Bool
     let isNext: Bool
     let isNarrated: Bool
+    /// Rises when the padlock opens over the stone in a replay: the number pops.
+    let numberPop: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -370,6 +593,7 @@ private struct MapNodeButton: View {
                             .font(.display(30))
                             .monospacedDigit()
                             .foregroundStyle(GardenStyle.ink)
+                            .modifier(NumberPop(trigger: numberPop))
                             .transition(.scale.combined(with: .opacity))
                     } else {
                         Image(systemName: "lock.fill")
@@ -379,6 +603,7 @@ private struct MapNodeButton: View {
                     }
                 }
                 .frame(width: 68, height: 68)
+                .mapAnchor(.stone(node.id))
                 .background {
                     if isNext && !reduceMotion {
                         NextNodeHalo(tint: tint)
@@ -395,6 +620,7 @@ private struct MapNodeButton: View {
                 .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
 
                 StarRow(stars: stars, size: 15)
+                    .mapAnchor(.stars(node.id))
                     .opacity(stars > 0 ? 1 : 0)
             }
             .frame(width: 90)
@@ -421,19 +647,54 @@ private struct MapNodeButton: View {
     }
 }
 
+/// The number of a stone that has just opened: from 0.6 to its full size on the pop spring, once for every
+/// change of `trigger`. When calm the number is simply there.
+private struct NumberPop: ViewModifier {
+    let trigger: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if reduceMotion || GardenStage.isFrozen {
+            content
+        } else {
+            content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { number, scale in
+                number.scaleEffect(scale)
+            } keyframes: { _ in
+                MoveKeyframe(0.6)
+                SpringKeyframe(1, duration: 0.43, spring: Spring(response: FeelSpring.pop.response, dampingRatio: FeelSpring.pop.damping))
+                // A spring that is only cut off stops a little short of its value: the last step is the value itself.
+                LinearKeyframe(1, duration: 0.02)
+            }
+        }
+    }
+}
+
 /// A slow breathing halo behind the node to play next (1.6 s period, scale 1 to 1.1).
+///
+/// Driven by a timeline clock that pauses while the map is covered or the scene is inactive,
+/// like the garden's other idle motion. It must never be a `PhaseAnimator` without a trigger:
+/// on iPadOS 17.0 such an animator keeps cycling at full speed once its screen is popped or
+/// covered and blocks the main thread, which froze the app after leaving the map in versions
+/// 8 to 13 (found in version 14, when the UI tests first ran on an iOS 17.0 simulator).
 private struct NextNodeHalo: View {
     let tint: Color
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = false
+
+    private var isPaused: Bool { scenePhase != .active || !isOnScreen }
+
     var body: some View {
-        PhaseAnimator([1.0, 1.1]) { scale in
+        TimelineView(.animation(minimumInterval: GardenTuning.frameInterval, paused: isPaused)) { context in
+            let t = isPaused ? 0 : context.date.timeIntervalSinceReferenceDate
             Circle()
                 .fill(tint.opacity(0.22))
                 .frame(width: 92, height: 92)
-                .scaleEffect(scale)
-        } animation: { _ in
-            .easeInOut(duration: 0.8)
+                .scaleEffect(1.05 - 0.05 * cos(2 * .pi * t / 1.6))
         }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }

@@ -2,7 +2,9 @@ import SwiftUI
 
 // The four garden guides: original, friendly garden animals drawn from SwiftUI shapes only.
 // Pure decoration: every view here is hidden from VoiceOver and touch, never shows text and
-// never carries an accessibility identifier. Colour tokens come from `GardenStyle` (Theme.swift
+// never carries an accessibility identifier. A guide answers a touch only through `ToyCreature`
+// (GuideToys.swift) on screens without a task: that wrapper draws `CreatureView` unchanged and
+// takes the tap on a clear shape of its own. Colour tokens come from `GardenStyle` (Theme.swift
 // and the garden palette extension owned by GardenScenery.swift); this file defines none.
 //
 // Motion contract: idle motion is a pure function of a shared 20 fps clock with the rest pose
@@ -38,7 +40,7 @@ enum GardenCreature: CaseIterable {
         }
     }
 
-    /// The tint of the game the guide belongs to (halo, burst petals).
+    /// The tint of the game the guide belongs to (halo).
     var tint: Color {
         switch self {
         case .snail: return GardenStyle.teal
@@ -108,7 +110,8 @@ struct CreatureView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.creatureProgress) private var progress
-    /// Counts transitions into `.happy`; triggers the hop, flight or wing beats and the burst.
+    @Environment(\.isCovered) private var isCovered
+    /// Counts transitions into `.happy`; triggers the hop, flight or wing beats.
     @State private var celebration = 0
     /// Counts progress changes; triggers the hedgehog's sniff.
     @State private var sniffCount = 0
@@ -122,14 +125,16 @@ struct CreatureView: View {
     }
 
     var body: some View {
-        ZStack {
-            halo
-            animatedCreature
-            if !reduceMotion && creature != .hedgehog {
-                PetalBurst(trigger: celebration, size: size, tint: creature.tint)
+        // An overlay takes no part in the layout: the clock then moves the drawing alone, and the page around the
+        // guide is not measured and evaluated again at every tick.
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay {
+                ZStack {
+                    halo
+                    animatedCreature
+                }
             }
-        }
-        .frame(width: size, height: size)
         .onChange(of: mood) { _, newMood in
             if newMood == .happy { celebration += 1 }
         }
@@ -142,7 +147,7 @@ struct CreatureView: View {
         .allowsHitTesting(false)
     }
 
-    private var isPaused: Bool { scenePhase != .active || !isOnScreen }
+    private var isPaused: Bool { scenePhase != .active || !isOnScreen || isCovered }
 
     /// Soft tinted disc behind the guide while it is happy (fade only).
     private var halo: some View {
@@ -566,8 +571,20 @@ private struct SnailDrawing: View {
             shell
         }
         .fullGrid(grid)
+        // The thinking pose leans the stalks 12 degrees and the idle sway adds to it, which carries
+        // the left eye a little past the grid's edge. The flattened drawing is therefore 8 units
+        // larger on every side, and the layout size stays the grid's.
+        .padding(grid.length(8))
         .drawingGroup()
+        .padding(-grid.length(8))
         .scaleEffect(x: 1, y: breath, anchor: .bottom)
+        // What the idle clock moves (the breath here, the sway in `stalk`) is never animated:
+        // an update in which the clock ticks brings no animation into the drawing. On iPadOS 26
+        // a phase of the hop does not end while the clock changes an animated value at every
+        // tick, and the snail would squash and stay squashed. A change of mood can share its
+        // update with a tick, so whatever the mood moves in here has an animation of its own
+        // further in.
+        .transaction(value: t) { $0.animation = nil }
         .scaleEffect(pose.scale, anchor: .bottom)
         .offset(y: grid.length(pose.lift))
         .offset(y: thinking ? -grid.length(3) : 0)
@@ -597,7 +614,9 @@ private struct SnailDrawing: View {
             .placedAt(grid, 22, 66)
     }
 
-    /// An eye stalk with its eye, rotating about the stalk's base on the head.
+    /// An eye stalk with its eye, rotating about the stalk's base on the head. The sway follows
+    /// the idle clock and is never animated (see `body`); the lean of the thinking pose eases by
+    /// an animation of its own, which a clock tick in the same update cannot take away.
     private func stalk(baseX: CGFloat, restAngle: Double, sway: Double) -> some View {
         ZStack {
             Capsule()
@@ -623,7 +642,9 @@ private struct SnailDrawing: View {
         }
         .fullGrid(grid)
         .rotationEffect(.degrees(sway), anchor: grid.anchor(baseX, 56))
+        .transaction(value: t) { $0.animation = nil }
         .rotationEffect(.degrees(restAngle + (thinking ? -12 : 0)), anchor: grid.anchor(baseX, 56))
+        .animation(Motion.quick(reduceMotion), value: thinking)
     }
 
     private var cheek: some View {
@@ -1060,6 +1081,10 @@ private struct HedgehogDrawing: View {
             .fill(GardenStyle.ink)
             .sized(grid, 8, 8)
             .scaleEffect(idleSniff)
+            // The clock moves the idle sniff, and what the clock moves is never animated: on iPadOS 26
+            // a phase of the hop waits while an animated value changes at a tick, and the hedgehog
+            // would hang in the air. The sniff at a step is the animator's own and stays outside.
+            .transaction(value: t) { $0.animation = nil }
             .scaleEffect(CGFloat(scale))
             .placedAt(grid, 9, 76)
     }
@@ -1078,6 +1103,9 @@ private struct HedgehogDrawing: View {
             reduceMotion: reduceMotion
         )
         .scaleEffect(x: 1, y: blink)
+        // The clock moves the blink too; it is kept from being animated for the same reason as the
+        // idle sniff. The eye's own change into the happy arc has its animation further in.
+        .transaction(value: t) { $0.animation = nil }
         .scaleEffect(thinking ? 1.1 : 1)
         .placedAt(grid, 26, 70)
     }
@@ -1111,56 +1139,5 @@ private struct HedgehogDrawing: View {
         .sized(grid, 24, 12)
         .rotationEffect(.degrees(-30 + pose.leafTilt))
         .placedAt(grid, 58, 42)
-    }
-}
-
-// MARK: - Petal burst
-
-/// Eight capsule petals that fly out from the guide's centre, spin, shrink and fade in 0.7 s.
-/// They stay inside the creature's own frame, so the burst never reaches a panel or a dot frame.
-/// Never inserted under Reduce Motion (the caller checks) and invisible before the first trigger.
-private struct PetalBurst: View {
-    let trigger: Int
-    let size: CGFloat
-    let tint: Color
-
-    private var colours: [Color] {
-        [GardenStyle.petalPink, GardenStyle.yellow, tint.opacity(0.7), .white, GardenStyle.sunGlow, GardenStyle.lilac]
-    }
-
-    var body: some View {
-        KeyframeAnimator(initialValue: 0.0, trigger: trigger) { progress in
-            petals(progress: progress)
-        } keyframes: { _ in
-            KeyframeTrack {
-                LinearKeyframe(1.0, duration: 0.7)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-    }
-
-    private func petals(progress: Double) -> some View {
-        ZStack {
-            ForEach(0..<8, id: \.self) { index in
-                petal(index: index, progress: progress)
-            }
-        }
-        .opacity(trigger == 0 ? 0 : 1 - progress * progress)
-    }
-
-    private func petal(index: Int, progress: Double) -> some View {
-        let angle = Double(index) * 45 + 12 * Double((index % 3) - 1)
-        let radians = angle * .pi / 180
-        // Ease out along the flight so petals leave quickly and drift at the end.
-        let travel = 1 - (1 - progress) * (1 - progress)
-        let distance = size * CGFloat(0.18 + 0.32 * travel)
-        return Capsule()
-            .fill(colours[index % colours.count])
-            .frame(width: size * 5 / 88, height: size * 11 / 88)
-            .rotationEffect(.degrees(angle - 90 + 160 * progress))
-            .scaleEffect(CGFloat(1 - 0.4 * progress))
-            .offset(x: distance * CGFloat(cos(radians)), y: distance * CGFloat(sin(radians)))
     }
 }

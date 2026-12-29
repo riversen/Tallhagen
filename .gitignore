@@ -25,3 +25,6 @@ DerivedData/
 *.ipa
 *.dSYM
 *.xcresult
+
+# Sounds rendered by the tools under Tools/ for listening and measuring are never kept
+*.wav
